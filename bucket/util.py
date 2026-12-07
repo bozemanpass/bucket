@@ -17,11 +17,6 @@ def check_label(label: str):
         fatal_error("Error: key labels must be 1 to 32 lowercase letters, digits and hyphens, starting with a letter or digit")
 
 
-def is_tool_bucket(bucket_name: str, keys: list) -> bool:
-    """A bucket counts as created by this tool when it has a key this tool issued."""
-    return any(k.is_tool_key() and bucket_name in k.buckets() for k in keys)
-
-
 def find_bucket(provider: StorageProvider, name: str) -> Bucket:
     bucket = provider.get_bucket(name)
     if bucket is None:

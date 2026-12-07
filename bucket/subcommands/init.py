@@ -15,7 +15,7 @@ _TOKEN_HELP = {
         "  1. Log in at https://cloud.digitalocean.com\n"
         "  2. Go to API (left-hand menu, near the bottom), then Tokens, then Generate New Token\n"
         "  3. Give it a name (e.g. 'bucket'), choose an expiration, and choose either Full Access,\n"
-        "     or Custom Scopes with all of the 'spaces_key' scopes (create, read, update, delete)\n"
+        "     or Custom Scopes with the 'spaces_key' create, read and delete scopes\n"
         "  4. Copy the token: DigitalOcean shows it only once\n"
     ),
 }

@@ -16,7 +16,7 @@ from datetime import datetime, timedelta, timezone
 import requests
 
 from bucket.config import require_key
-from bucket.constants import TEMP_KEY_NAME_PREFIX
+from bucket.constants import OWNER_KEY_NAME_PREFIX, TEMP_KEY_NAME_PREFIX
 from bucket.di import d
 from bucket.log import Spinner, debug
 from bucket.provider import (
@@ -125,6 +125,20 @@ class DigitalOceanProvider(StorageProvider):
     def create_key(self, name, bucket: Bucket, permission) -> AccessKey:
         return self._create_key_raw(name, [{"bucket": bucket.name, "permission": permission}])
 
+    # Spaces has no bucket tags, so ownership is recorded with a marker key that has no
+    # grants. Such a key is refused every S3 request, and its secret is never kept.
+
+    def mark_owned(self, bucket: Bucket):
+        self._create_key_raw(OWNER_KEY_NAME_PREFIX + bucket.name, [])
+
+    def unmark_owned(self, bucket_name):
+        for key in self.list_keys():
+            if key.is_owner_marker() and key.name == OWNER_KEY_NAME_PREFIX + bucket_name:
+                self.delete_key(key.access_key)
+
+    def owned_bucket_names(self) -> set:
+        return {k.name[len(OWNER_KEY_NAME_PREFIX) :] for k in self.list_keys() if k.is_owner_marker()}
+
     def check_auth(self):
         self._api("GET", "/v2/spaces/keys", params={"per_page": 1})
 
@@ -229,32 +243,32 @@ class DigitalOceanProvider(StorageProvider):
             raise
         return Bucket(name=name, region=region)
 
-    def list_buckets(self) -> list:
-        """Every bucket in the account, in every region. Each region's endpoint is asked
-        for its bucket list and each bucket's location is checked, so the result is right
-        whether an endpoint lists only its own region's buckets or the whole account's."""
+    def _list_region_buckets(self, region) -> list:
         from botocore.exceptions import BotoCoreError, ClientError
 
-        found = {}
+        try:
+            listed = self._s3(region).list_buckets().get("Buckets") or []
+        except (BotoCoreError, ClientError) as e:
+            if d.opt and d.opt.debug:
+                debug(f"Could not list buckets in {region}: {e}")
+            return []
+        buckets = []
+        for b in listed:
+            created = b.get("CreationDate")
+            buckets.append(Bucket(name=b["Name"], region=region, created=created.isoformat() if created else ""))
+        return buckets
+
+    def list_buckets(self) -> list:
+        """Every bucket in the account. Each Spaces endpoint lists only the buckets in
+        its own region, so every region is asked, in parallel."""
+        from concurrent.futures import ThreadPoolExecutor
+
+        # Set up the key and clients first: they are created lazily and that isn't thread-safe.
         for region in SPACES_REGIONS:
-            s3 = self._s3(region)
-            try:
-                listed = s3.list_buckets().get("Buckets") or []
-            except (BotoCoreError, ClientError) as e:
-                if d.opt and d.opt.debug:
-                    debug(f"Could not list buckets in {region}: {e}")
-                continue
-            for b in listed:
-                name = b["Name"]
-                if name in found:
-                    continue
-                try:
-                    location = s3.get_bucket_location(Bucket=name).get("LocationConstraint") or region
-                except ClientError:
-                    location = region
-                created = b.get("CreationDate")
-                found[name] = Bucket(name=name, region=location, created=created.isoformat() if created else "")
-        return sorted(found.values(), key=lambda b: b.name)
+            self._s3(region)
+        with ThreadPoolExecutor(max_workers=len(SPACES_REGIONS)) as pool:
+            per_region = pool.map(self._list_region_buckets, SPACES_REGIONS)
+        return sorted((b for buckets in per_region for b in buckets), key=lambda b: b.name)
 
     def bucket_usage(self, bucket: Bucket) -> BucketUsage:
         paginator = self._s3(bucket.region).get_paginator("list_objects_v2")

@@ -39,6 +39,27 @@ def test_create_key_sends_bucket_grant_and_returns_secret():
     assert calls[0][2]["json"] == {"name": "n", "grants": [{"bucket": "b", "permission": "read"}]}
 
 
+def test_mark_owned_creates_key_without_grants():
+    provider, calls = _provider([{"key": {"access_key": "M", "secret_key": "S", "name": "bucket-cli-owner-b", "grants": []}}])
+    from bucket.provider import Bucket
+
+    provider.mark_owned(Bucket("b", "nyc3"))
+    assert calls[0][2]["json"] == {"name": "bucket-cli-owner-b", "grants": []}
+
+
+def test_owned_bucket_names_from_marker_keys():
+    listing = {
+        "keys": [
+            {"access_key": "M", "name": "bucket-cli-owner-b", "grants": []},
+            {"access_key": "A", "name": "bucket-cli-owner-x-app", "grants": [{"bucket": "owner-x", "permission": "read"}]},
+            {"access_key": "C", "name": "unrelated", "grants": []},
+        ],
+        "links": {},
+    }
+    provider, _ = _provider([listing])
+    assert provider.owned_bucket_names() == {"b"}
+
+
 def test_close_deletes_temporary_key():
     provider, calls = _provider([{}])
     from bucket.provider import AccessKey

@@ -56,6 +56,12 @@ def command(context, region, permission, key_label, no_key, output, name):
         bucket = provider.create_bucket(name, region)
     except BucketExistsError as e:
         fatal_error(f"Error: {e}")
+    try:
+        provider.mark_owned(bucket)
+    except Exception:
+        info(f'Error: bucket "{name}" was created, but could not be marked as created by this tool.')
+        info(f"To remove it, run: bucket destroy --all {name}")
+        raise
     if not d.opt.quiet:
         info(f'Created bucket "{name}" in {region}')
 

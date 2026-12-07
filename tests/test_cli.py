@@ -134,6 +134,24 @@ class TestDestroy:
         assert "mine" not in provider.buckets
 
 
+class TestOwnership:
+    def test_bucket_without_key_is_still_managed(self, config_file, provider):
+        run(config_file, "create", "keyless", "--no-key")
+        assert run(config_file, "list", "-q").stdout.split() == ["keyless"]
+        assert run(config_file, "destroy", "--no-confirm", "keyless").exit_code == 0
+        assert not provider.buckets
+
+    def test_revoking_last_key_keeps_bucket_managed(self, config_file, provider):
+        creds = json.loads(run(config_file, "create", "mine", "-o", "json").stdout)
+        run(config_file, "revoke-key", "--no-confirm", creds["access_key"])
+        assert run(config_file, "list", "-q").stdout.split() == ["mine"]
+
+    def test_destroy_removes_ownership_record(self, config_file, provider):
+        run(config_file, "create", "mine")
+        run(config_file, "destroy", "--no-confirm", "mine")
+        assert provider.owned == set()
+
+
 class TestKeys:
     def test_create_list_revoke(self, config_file, provider):
         run(config_file, "create", "mine")

@@ -18,6 +18,7 @@ class FakeProvider(StorageProvider):
         self.buckets = {}
         self.objects = {}
         self.keys = {}
+        self.owned = set()
         self.closed = False
         self._ids = itertools.count(1)
 
@@ -67,6 +68,15 @@ class FakeProvider(StorageProvider):
 
     def delete_key(self, access_key):
         del self.keys[access_key]
+
+    def mark_owned(self, bucket):
+        self.owned.add(bucket.name)
+
+    def unmark_owned(self, bucket_name):
+        self.owned.discard(bucket_name)
+
+    def owned_bucket_names(self):
+        return set(self.owned)
 
     def close(self):
         self.closed = True

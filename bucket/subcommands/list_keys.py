@@ -16,7 +16,7 @@ def command(context, all, output, quiet, bucket_name):
     command_context: MainCmdCtx = context.obj
     provider = command_context.provider
 
-    keys = [k for k in provider.list_keys(bucket_name) if not k.is_temporary()]
+    keys = [k for k in provider.list_keys(bucket_name) if not k.is_internal()]
     if not all:
         keys = [k for k in keys if k.is_tool_key()]
 

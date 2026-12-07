@@ -2,7 +2,7 @@ import re
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 
-from bucket.constants import KEY_NAME_PREFIX, TEMP_KEY_NAME_PREFIX
+from bucket.constants import KEY_NAME_PREFIX, OWNER_KEY_NAME_PREFIX, TEMP_KEY_NAME_PREFIX
 
 # Permissions a key issued for one bucket can have. Every provider maps these
 # onto its own access model.
@@ -51,9 +51,16 @@ class AccessKey:
     def is_temporary(self) -> bool:
         return self.name.startswith(TEMP_KEY_NAME_PREFIX)
 
+    def is_owner_marker(self) -> bool:
+        return self.name.startswith(OWNER_KEY_NAME_PREFIX) and not self.grants
+
+    def is_internal(self) -> bool:
+        """Keys the tool uses for its own purposes, never handed to anyone."""
+        return self.is_temporary() or self.is_owner_marker()
+
     def is_tool_key(self) -> bool:
-        """Whether this tool issued the key for a bucket (temporary keys don't count)."""
-        return self.name.startswith(KEY_NAME_PREFIX) and not self.is_temporary()
+        """Whether this tool issued the key for use with a bucket."""
+        return self.name.startswith(KEY_NAME_PREFIX) and not self.is_internal()
 
 
 @dataclass
@@ -107,6 +114,18 @@ class StorageProvider(ABC):
     @abstractmethod
     def delete_key(self, access_key):
         pass
+
+    @abstractmethod
+    def mark_owned(self, bucket: Bucket):
+        """Record, in the provider account, that this tool created the bucket."""
+
+    @abstractmethod
+    def unmark_owned(self, bucket_name):
+        """Remove the record made by mark_owned, once the bucket is gone."""
+
+    @abstractmethod
+    def owned_bucket_names(self) -> set:
+        """Names of the buckets recorded as created by this tool."""
 
     def get_bucket(self, name) -> Bucket:
         return next((b for b in self.list_buckets() if b.name == name), None)

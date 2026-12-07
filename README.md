@@ -8,7 +8,7 @@ Supports [DigitalOcean Spaces](https://www.digitalocean.com/products/spaces). It
 ## Quick start
 
 1. Make a [DigitalOcean](https://www.digitalocean.com/) account and add a payment method.
-2. Create an API token: in the DigitalOcean control panel, go to **API**, then **Tokens**, then **Generate New Token**. Choose **Full Access**, or **Custom Scopes** with all of the `spaces_key` scopes. Copy the token.
+2. Create an API token: in the DigitalOcean control panel, go to **API**, then **Tokens**, then **Generate New Token**. Choose **Full Access**, or **Custom Scopes** with the `spaces_key` create, read and delete scopes. Copy the token.
 3. Install `bucket` (see [Install](#install)), then run:
    ```
    bucket init
@@ -54,7 +54,7 @@ digital-ocean:
 
 | Key | Required | Description |
 |-----|----------|-------------|
-| `access-token` | Yes | DigitalOcean API token, with Full Access or all of the `spaces_key` scopes |
+| `access-token` | Yes | DigitalOcean API token, with Full Access or the `spaces_key` create, read and delete scopes |
 | `region` | Yes | Default region for new buckets (see `bucket regions`) |
 
 If more than one provider section is present, add a `provider:` key to select one.
@@ -102,20 +102,62 @@ Providers show a key's secret only when the key is created. If it is lost, make 
 
 ### What counts as created by this tool
 
-Every key `bucket` issues has a name starting with `bucket-cli-`, and a bucket counts as created by `bucket` if it has such a key. By default `list`, `list-keys`, `destroy` and `revoke-key` only deal with those; pass `--all` to include everything else in the account.
+`bucket` keeps track of the buckets and keys it created, and by default `list`, `list-keys`, `destroy` and `revoke-key` only deal with those. Pass `--all` to include everything else in the account.
+
+Every key `bucket` issues is named `bucket-cli-<bucket>-<label>`, where the label is `app` unless you choose another with `--key-label`. Spaces has no bucket tags (it rejects tagging requests as not implemented), so to record that it created a bucket, `bucket` also makes a key named `bucket-cli-owner-<bucket>`. That key has no permissions at all, so DigitalOcean refuses every request made with it, and its secret is never kept: it is only a marker, and `destroy` removes it along with the bucket. You'll see these keys in the DigitalOcean control panel; leave them alone, or `bucket` will stop recognizing the bucket as its own.
 
 ### How it works on DigitalOcean
 
-On DigitalOcean, access keys are managed through the DigitalOcean API with your API token, but buckets can only be created and deleted through the S3 API, which needs a Spaces access key. So, when a command needs the S3 API, `bucket` issues a temporary full-access Spaces key (named `bucket-cli-tmp-...`), uses it, and deletes it when the command ends. New keys take a few seconds to start working, so those commands spend a moment waiting. If a run is killed before it can clean up, the next run deletes any temporary keys more than an hour old.
+On DigitalOcean, access keys are managed through the DigitalOcean API with your API token, but buckets can only be created and deleted through the S3 API, which needs a Spaces access key. So, when a command needs the S3 API, `bucket` issues a temporary full-access Spaces key (named `bucket-cli-tmp-<random>`), uses it, and deletes it when the command ends. If a run is killed before it can clean up, the next run deletes any temporary keys more than an hour old.
+
+The API token needs only the `spaces_key` create, read and delete scopes: `bucket` calls no other part of the DigitalOcean API.
+
+Some Spaces behavior that shapes how `bucket` works, measured on a live account:
+- Each region's S3 endpoint lists only the buckets in that region, so `list` asks every region, in parallel.
+- Creating a Spaces key takes about 5 seconds and deleting one about 2, so the temporary key adds about 7 seconds to every command that touches buckets. New keys work as soon as the API returns them, but `bucket` retries for up to 90 seconds in case they don't.
+- Key names are limited to 3-128 characters. The longest name `bucket` can make (a 63-character bucket name with a 32-character label) is 107.
 
 ## Development
 
-This project uses [uv](https://docs.astral.sh/uv/) for dependency management and builds.
+`bucket` is written in Python (3.10 or later) and licensed under AGPL-3.0-only. It follows the conventions of its sibling, [machine](https://github.com/stirlingbridge/machine).
+
+- **CLI framework:** [Click](https://click.palletsprojects.com/) 8.1.7
+- **Provider APIs:** requests for the DigitalOcean REST API (Spaces keys), boto3 for the S3 API (buckets and objects)
+- **Config:** ruamel.yaml
+- **Build tooling:** [uv](https://docs.astral.sh/uv/) for dependency management, hatchling as the build backend, [shiv](https://github.com/linkedin/shiv) for the single-file executable
+- **Lint and format:** ruff, with line length 132, maximum complexity 25 and E203 ignored (see `pyproject.toml`)
 
 ```
 uv sync                     # Install dependencies (creates .venv)
 uv run bucket --help        # Run the CLI
-uv run pytest tests/        # Run tests
-./sh/lint.sh [--fix]        # Lint and format check (ruff)
+uv run pytest tests/        # Run unit tests
+make test-e2e               # Run end-to-end tests against a real account (needs E2E_DO_TOKEN)
+./sh/lint.sh [--fix]        # Lint and format check; --fix reformats first
 ./sh/build-package.sh       # Build build/bucket, a single-file shiv executable
 ```
+
+`make dev`, `make test`, `make lint` and `make build` are shortcuts for the same commands. End-to-end tests are described in [tests/E2E.md](tests/E2E.md).
+
+### Project structure
+
+```
+bucket/              # Main package
+  main.py            # Click group entry point; turns provider errors into friendly messages
+  config.py          # Config file loading and writing
+  provider.py        # Abstract StorageProvider base class and data types
+  util.py            # Key naming, credential output, shared helpers
+  di.py              # Global CLI options
+  providers/         # Provider implementations
+    __init__.py      # Provider registry and factory
+    digitalocean.py  # DigitalOcean Spaces provider
+  subcommands/       # One module per Click subcommand
+tests/               # pytest; fake_provider.py is an in-memory provider for CLI tests
+sh/                  # Shell scripts (build, lint, dev setup)
+```
+
+### Conventions
+
+- Status messages go to stderr and results to stdout, so `-o json` output can be piped.
+- Each provider records which buckets the tool created, through `mark_owned`, `unmark_owned` and `owned_bucket_names`. A provider with bucket tags can use those; DigitalOcean uses the marker keys described in [What counts as created by this tool](#what-counts-as-created-by-this-tool).
+- Providers release anything temporary, such as DigitalOcean's temporary key, in `close()`. The CLI registers it with Click's `call_on_close`, so it runs however the command ends.
+- The minimum token scopes (`spaces_key` create, read and delete) follow from the API calls the code makes, but haven't yet been tested with a token restricted to exactly those.

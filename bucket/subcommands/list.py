@@ -4,7 +4,7 @@ import click
 
 
 from bucket.types import MainCmdCtx
-from bucket.util import bucket_to_json_obj, is_tool_bucket
+from bucket.util import bucket_to_json_obj
 
 
 @click.command(help="List buckets")
@@ -18,8 +18,8 @@ def command(context, region, all, output, quiet):
     provider = command_context.provider
     output_format = output
 
-    keys = provider.list_keys()
-    buckets = [(b, is_tool_bucket(b.name, keys)) for b in provider.list_buckets()]
+    owned = provider.owned_bucket_names()
+    buckets = [(b, b.name in owned) for b in provider.list_buckets()]
     if region:
         buckets = [(b, m) for b, m in buckets if b.region == region]
     if not all:

@@ -4,7 +4,7 @@ from bucket.di import d
 from bucket.log import fatal_error, info
 from bucket.provider import BucketNotEmptyError
 from bucket.types import MainCmdCtx
-from bucket.util import confirm_destructive, find_bucket, is_tool_bucket
+from bucket.util import confirm_destructive, find_bucket
 
 
 @click.command(help="Destroy one or more buckets, and revoke their access keys")
@@ -17,10 +17,11 @@ def command(context, confirm, force, all, names):
     command_context: MainCmdCtx = context.obj
     provider = command_context.provider
 
+    owned = provider.owned_bucket_names()
     for name in names:
         bucket = find_bucket(provider, name)
         keys = provider.list_keys(bucket.name)
-        if not all and not is_tool_bucket(bucket.name, keys):
+        if not all and bucket.name not in owned:
             fatal_error(f'Error: cannot destroy bucket "{name}": it was not created by this tool (use --all to override)')
         # Keys granted only on this bucket are useless once it is gone. Keys that also
         # cover other buckets are left alone.
@@ -49,3 +50,4 @@ def command(context, confirm, force, all, names):
             provider.delete_key(k.access_key)
             if not d.opt.quiet:
                 info(f"Revoked access key {k.access_key} ({k.name})")
+        provider.unmark_owned(bucket.name)

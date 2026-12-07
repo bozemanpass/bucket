@@ -4,7 +4,7 @@ import click
 
 
 from bucket.types import MainCmdCtx
-from bucket.util import bucket_to_json_obj, find_bucket, format_size, is_tool_bucket, key_permission, key_to_json_obj
+from bucket.util import bucket_to_json_obj, find_bucket, format_size, key_permission, key_to_json_obj
 
 
 @click.command(help="Show details of a bucket and its access keys")
@@ -21,7 +21,7 @@ def command(context, output, name):
     usage = provider.bucket_usage(bucket)
 
     if output_format == "json":
-        obj = bucket_to_json_obj(provider, bucket, managed=is_tool_bucket(bucket.name, keys))
+        obj = bucket_to_json_obj(provider, bucket, managed=bucket.name in provider.owned_bucket_names())
         obj["objects"] = usage.objects
         obj["size_bytes"] = usage.size_bytes
         obj["keys"] = [key_to_json_obj(k) for k in keys]
