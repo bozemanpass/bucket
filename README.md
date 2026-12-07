@@ -160,4 +160,4 @@ sh/                  # Shell scripts (build, lint, dev setup)
 - Status messages go to stderr and results to stdout, so `-o json` output can be piped.
 - Each provider records which buckets the tool created, through `mark_owned`, `unmark_owned` and `owned_bucket_names`. A provider with bucket tags can use those; DigitalOcean uses the marker keys described in [What counts as created by this tool](#what-counts-as-created-by-this-tool).
 - Providers release anything temporary, such as DigitalOcean's temporary key, in `close()`. The CLI registers it with Click's `call_on_close`, so it runs however the command ends.
-- The minimum token scopes (`spaces_key` create, read and delete) follow from the API calls the code makes, but haven't yet been tested with a token restricted to exactly those.
+- The minimum token scopes (`spaces_key` create, read and delete) follow from the API calls the code makes. The end-to-end tests pass in CI with a token limited to those plus `spaces:read` and `spaces:update`, which aren't used. A token with no scopes beyond the three `spaces_key` ones hasn't been tested.
