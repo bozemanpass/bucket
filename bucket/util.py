@@ -1,0 +1,107 @@
+import json
+import re
+
+from bucket.constants import KEY_NAME_PREFIX
+from bucket.log import fatal_error, output
+from bucket.provider import AccessKey, Bucket, StorageProvider
+
+_label_pattern = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
+
+
+def key_name(bucket_name: str, label: str) -> str:
+    return f"{KEY_NAME_PREFIX}{bucket_name}-{label}"
+
+
+def check_label(label: str):
+    if not _label_pattern.match(label):
+        fatal_error("Error: key labels must be 1 to 32 lowercase letters, digits and hyphens, starting with a letter or digit")
+
+
+def is_tool_bucket(bucket_name: str, keys: list) -> bool:
+    """A bucket counts as created by this tool when it has a key this tool issued."""
+    return any(k.is_tool_key() and bucket_name in k.buckets() for k in keys)
+
+
+def find_bucket(provider: StorageProvider, name: str) -> Bucket:
+    bucket = provider.get_bucket(name)
+    if bucket is None:
+        fatal_error(f'Error: no bucket named "{name}" found in your {provider.provider_name} account')
+    return bucket
+
+
+def confirm_destructive(description: str):
+    output(f"Type YES (not y or yes or Yes) to confirm that you want to permanently {description}")
+    if input() != "YES":
+        fatal_error("Operation aborted, not confirmed by user")
+
+
+def format_size(size_bytes: int) -> str:
+    size = float(size_bytes)
+    for unit in ("B", "KiB", "MiB", "GiB", "TiB"):
+        if size < 1024 or unit == "TiB":
+            return f"{int(size)} {unit}" if unit == "B" else f"{size:.1f} {unit}"
+        size /= 1024
+
+
+def bucket_to_json_obj(provider: StorageProvider, bucket: Bucket, managed=None) -> dict:
+    obj = {
+        "name": bucket.name,
+        "region": bucket.region,
+        "endpoint": provider.endpoint_url(bucket.region),
+        "created": bucket.created,
+    }
+    if managed is not None:
+        obj["managed"] = managed
+    return obj
+
+
+def key_to_json_obj(key: AccessKey) -> dict:
+    return {
+        "access_key": key.access_key,
+        "name": key.name,
+        "grants": [{"bucket": g.bucket, "permission": g.permission} for g in key.grants],
+        "created": key.created,
+    }
+
+
+def key_permission(key: AccessKey, bucket_name: str) -> str:
+    return next((g.permission for g in key.grants if g.bucket == bucket_name), "")
+
+
+def print_credentials(provider: StorageProvider, bucket: Bucket, key: AccessKey, fmt: str):
+    """Print everything an application needs to use the bucket, in the requested format."""
+    endpoint = provider.endpoint_url(bucket.region)
+    permission = key_permission(key, bucket.name)
+    if fmt == "json":
+        output(
+            json.dumps(
+                {
+                    "endpoint": endpoint,
+                    "region": bucket.region,
+                    "bucket": bucket.name,
+                    "access_key": key.access_key,
+                    "secret_key": key.secret_key,
+                    "permission": permission,
+                    "key_name": key.name,
+                },
+                indent=2,
+            )
+        )
+    elif fmt == "env":
+        output(f"AWS_ENDPOINT_URL={endpoint}")
+        output(f"AWS_REGION={bucket.region}")
+        output(f"AWS_ACCESS_KEY_ID={key.access_key}")
+        output(f"AWS_SECRET_ACCESS_KEY={key.secret_key}")
+        output(f"S3_BUCKET={bucket.name}")
+    else:
+        output("Enter these settings in the application that will use the bucket:")
+        output("")
+        output(f"  Endpoint:    {endpoint}")
+        output(f"  Region:      {bucket.region}")
+        output(f"  Bucket:      {bucket.name}")
+        output(f"  Access key:  {key.access_key}")
+        output(f"  Secret key:  {key.secret_key}")
+        output("")
+        output(f"This key has {permission} access to this bucket only.")
+        output("The secret key is shown only this once: copy it somewhere safe now.")
+        output("If it is lost, make a new key with 'bucket create-key' and revoke this one with 'bucket revoke-key'.")

@@ -1,0 +1,175 @@
+import json
+import os
+import stat
+
+import pytest
+from click.testing import CliRunner
+
+from bucket import main as main_module
+from bucket.main import main
+from tests.fake_provider import FakeProvider
+
+
+@pytest.fixture
+def config_file(tmp_path):
+    path = tmp_path / "config.yml"
+    path.write_text("digital-ocean:\n    access-token: dop_v1_test\n    region: nyc3\n")
+    return str(path)
+
+
+@pytest.fixture
+def provider(monkeypatch):
+    fake = FakeProvider()
+    monkeypatch.setattr(main_module, "create_provider", lambda name, cfg: fake)
+    return fake
+
+
+def run(config_file, *args, input=None):
+    result = CliRunner(mix_stderr=False).invoke(main, ["--config-file", config_file, *args], input=input, catch_exceptions=False)
+    return result
+
+
+class TestCreate:
+    def test_creates_bucket_and_scoped_key(self, config_file, provider):
+        result = run(config_file, "create", "my-backups", "-o", "json")
+        assert result.exit_code == 0, result.output
+        creds = json.loads(result.stdout)
+        assert creds["bucket"] == "my-backups"
+        assert creds["region"] == "nyc3"
+        assert creds["endpoint"] == "https://nyc3.example.test"
+        assert creds["secret_key"]
+        assert creds["permission"] == "readwrite"
+        key = provider.keys[creds["access_key"]]
+        assert key.buckets() == ["my-backups"]
+        assert key.is_tool_key()
+        assert provider.closed
+
+    def test_env_output(self, config_file, provider):
+        result = run(config_file, "create", "my-backups", "-o", "env")
+        assert "AWS_ACCESS_KEY_ID=AK1" in result.stdout
+        assert "S3_BUCKET=my-backups" in result.stdout
+
+    def test_region_override_and_read_permission(self, config_file, provider):
+        result = run(config_file, "create", "my-backups", "-r", "ams3", "--permission", "read", "-o", "json")
+        creds = json.loads(result.stdout)
+        assert creds["region"] == "ams3"
+        assert creds["permission"] == "read"
+
+    def test_invalid_name_rejected(self, config_file, provider):
+        result = run(config_file, "create", "My_Bucket")
+        assert result.exit_code == 1
+        assert "invalid bucket name" in result.stderr
+        assert not provider.buckets
+
+    def test_unknown_region_rejected(self, config_file, provider):
+        result = run(config_file, "create", "my-backups", "-r", "mars1")
+        assert result.exit_code == 1
+        assert not provider.buckets
+
+    def test_existing_bucket_rejected(self, config_file, provider):
+        provider.create_bucket("my-backups", "nyc3")
+        result = run(config_file, "create", "my-backups")
+        assert result.exit_code == 1
+        assert "already have a bucket" in result.stderr
+
+    def test_dry_run_creates_nothing(self, config_file, provider):
+        result = run(config_file, "--dry-run", "create", "my-backups")
+        assert result.exit_code == 0
+        assert not provider.buckets and not provider.keys
+
+    def test_no_key(self, config_file, provider):
+        result = run(config_file, "create", "my-backups", "--no-key")
+        assert result.exit_code == 0
+        assert "my-backups" in provider.buckets
+        assert not provider.keys
+
+
+class TestListAndInfo:
+    def test_list_shows_only_tool_buckets_by_default(self, config_file, provider):
+        run(config_file, "create", "mine")
+        provider.create_bucket("theirs", "nyc3")
+        assert run(config_file, "list", "-q").stdout.split() == ["mine"]
+        assert sorted(run(config_file, "list", "-q", "--all").stdout.split()) == ["mine", "theirs"]
+
+    def test_info_json(self, config_file, provider):
+        run(config_file, "create", "mine")
+        obj = json.loads(run(config_file, "info", "mine", "-o", "json").stdout)
+        assert obj["name"] == "mine"
+        assert obj["managed"] is True
+        assert len(obj["keys"]) == 1
+
+    def test_info_unknown_bucket(self, config_file, provider):
+        assert run(config_file, "info", "nope").exit_code == 1
+
+
+class TestDestroy:
+    def test_destroy_revokes_bucket_only_keys(self, config_file, provider):
+        run(config_file, "create", "mine")
+        other = provider.add_key("someone-elses", [("mine", "read"), ("other", "read")])
+        result = run(config_file, "destroy", "mine", input="YES\n")
+        assert result.exit_code == 0, result.output
+        assert "mine" not in provider.buckets
+        assert list(provider.keys) == [other.access_key]
+
+    def test_destroy_requires_exact_confirmation(self, config_file, provider):
+        run(config_file, "create", "mine")
+        result = run(config_file, "destroy", "mine", input="yes\n")
+        assert result.exit_code == 1
+        assert "mine" in provider.buckets
+
+    def test_destroy_refuses_foreign_bucket(self, config_file, provider):
+        provider.create_bucket("theirs", "nyc3")
+        result = run(config_file, "destroy", "--no-confirm", "theirs")
+        assert result.exit_code == 1
+        assert "theirs" in provider.buckets
+        assert run(config_file, "destroy", "--no-confirm", "--all", "theirs").exit_code == 0
+
+    def test_destroy_non_empty_needs_force(self, config_file, provider):
+        run(config_file, "create", "mine")
+        provider.objects["mine"] = 3
+        result = run(config_file, "destroy", "--no-confirm", "mine")
+        assert result.exit_code == 1
+        assert "--force" in result.stderr
+        assert run(config_file, "destroy", "--no-confirm", "--force", "mine").exit_code == 0
+        assert "mine" not in provider.buckets
+
+
+class TestKeys:
+    def test_create_list_revoke(self, config_file, provider):
+        run(config_file, "create", "mine")
+        creds = json.loads(
+            run(config_file, "create-key", "mine", "--key-label", "reader", "--permission", "read", "-o", "json").stdout
+        )
+        assert creds["key_name"] == "bucket-cli-mine-reader"
+        listed = run(config_file, "list-keys", "mine", "-q").stdout.split()
+        assert creds["access_key"] in listed and len(listed) == 2
+        assert run(config_file, "revoke-key", "--no-confirm", creds["access_key"]).exit_code == 0
+        assert creds["access_key"] not in provider.keys
+
+    def test_revoke_refuses_foreign_key(self, config_file, provider):
+        key = provider.add_key("manual-key", [("x", "read")])
+        assert run(config_file, "revoke-key", "--no-confirm", key.access_key).exit_code == 1
+        assert key.access_key in provider.keys
+
+
+class TestInit:
+    def test_writes_private_config(self, tmp_path, monkeypatch):
+        monkeypatch.setattr("bucket.subcommands.init.create_provider", lambda name, cfg: FakeProvider())
+        path = tmp_path / "sub" / "config.yml"
+        result = CliRunner(mix_stderr=False).invoke(main, ["--config-file", str(path), "init"], input="dop_v1_secret\nams3\n")
+        assert result.exit_code == 0, result.output
+        text = path.read_text()
+        assert "dop_v1_secret" in text and "ams3" in text
+        assert stat.S_IMODE(os.stat(path).st_mode) == 0o600
+
+    def test_refuses_to_overwrite(self, config_file):
+        result = CliRunner(mix_stderr=False).invoke(
+            main, ["--config-file", config_file, "init", "--access-token", "x", "--region", "nyc3"]
+        )
+        assert result.exit_code == 1
+        assert "already exists" in result.stderr
+
+
+def test_version_needs_no_config(tmp_path):
+    result = CliRunner(mix_stderr=False).invoke(main, ["--config-file", str(tmp_path / "missing.yml"), "version"])
+    assert result.exit_code == 0

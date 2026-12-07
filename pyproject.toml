@@ -1,0 +1,52 @@
+[project]
+name = "bucket"
+version = "0.1.0"
+description = "Utility for creating and managing object storage buckets"
+readme = "README.md"
+license = "AGPL-3.0-only"
+requires-python = ">=3.10"
+authors = [
+    { name = "Bozeman Pass", email = "info@bozemanpass.com" },
+]
+classifiers = [
+    "Programming Language :: Python :: 3.10",
+    "Operating System :: OS Independent",
+]
+dependencies = [
+    "click==8.1.7",
+    "ruamel.yaml>=0.17.32",
+    "requests>=2.32.4",
+    "boto3>=1.36.0",
+]
+
+[project.scripts]
+bucket = "bucket.main:cli"
+
+[project.urls]
+Homepage = "https://github.com/bozemanpass/bucket"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.pytest.ini_options]
+markers = [
+    "e2e: end-to-end tests that create real resources on a cloud provider (require E2E_* env vars)",
+]
+addopts = "-m 'not e2e'"
+
+[dependency-groups]
+dev = [
+    "ruff",
+    "pytest",
+]
+
+[tool.ruff]
+line-length = 132
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "C90"]
+ignore = ["E203"]
+
+[tool.ruff.lint.mccabe]
+max-complexity = 25

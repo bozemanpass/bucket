@@ -1,0 +1,49 @@
+from bucket.providers.digitalocean import DigitalOceanProvider
+
+
+def _provider(responses):
+    provider = DigitalOceanProvider({"access-token": "t", "region": "nyc3"})
+    calls = []
+
+    def fake_api(method, path_or_url, **kwargs):
+        calls.append((method, path_or_url, kwargs))
+        return responses.pop(0)
+
+    provider._api = fake_api
+    return provider, calls
+
+
+def test_list_keys_follows_pagination_and_filters_by_bucket():
+    page1 = {
+        "keys": [{"access_key": "A", "name": "bucket-cli-b-app", "grants": [{"bucket": "b", "permission": "readwrite"}]}],
+        "links": {"pages": {"next": "https://api.digitalocean.com/v2/spaces/keys?page=2&per_page=200&bucket=b"}},
+    }
+    page2 = {
+        "keys": [{"access_key": "B", "name": "other", "grants": [{"bucket": "c", "permission": "read"}]}],
+        "links": {"pages": {}},
+    }
+    provider, calls = _provider([page1, page2])
+    keys = provider.list_keys("b")
+    assert [k.access_key for k in keys] == ["A"]
+    assert calls[0][2]["params"]["bucket"] == "b"
+    assert calls[1][1].startswith("https://") and calls[1][2]["params"] is None
+
+
+def test_create_key_sends_bucket_grant_and_returns_secret():
+    created = {"key": {"access_key": "A", "secret_key": "S", "name": "n", "grants": [{"bucket": "b", "permission": "read"}]}}
+    provider, calls = _provider([created])
+    from bucket.provider import Bucket
+
+    key = provider.create_key("n", Bucket("b", "nyc3"), "read")
+    assert key.secret_key == "S"
+    assert calls[0][2]["json"] == {"name": "n", "grants": [{"bucket": "b", "permission": "read"}]}
+
+
+def test_close_deletes_temporary_key():
+    provider, calls = _provider([{}])
+    from bucket.provider import AccessKey
+
+    provider._temp_key = AccessKey("TMP", "bucket-cli-tmp-1234")
+    provider.close()
+    assert calls == [("DELETE", "/v2/spaces/keys/TMP", {})]
+    assert provider._temp_key is None
