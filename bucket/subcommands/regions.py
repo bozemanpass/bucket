@@ -7,6 +7,13 @@ from bucket.types import MainCmdCtx
 @click.pass_context
 def command(context):
     command_context: MainCmdCtx = context.obj
+    provider = command_context.provider
     default = command_context.config.region
-    for region in command_context.provider.list_regions():
-        click.echo(f"{region}{'  (default)' if region == default else ''}")
+    descriptions = provider.region_descriptions()
+    regions = provider.list_regions()
+    width = max(len(r) for r in regions)
+    for region in regions:
+        line = region
+        if descriptions.get(region):
+            line = f"{region:<{width}}  {descriptions[region]}"
+        click.echo(f"{line}{'  (default)' if region == default else ''}")

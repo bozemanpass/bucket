@@ -267,11 +267,27 @@ class TestInit:
     def test_writes_private_config(self, tmp_path, monkeypatch):
         monkeypatch.setattr("bucket.subcommands.init.create_provider", lambda name, cfg: FakeProvider())
         path = tmp_path / "sub" / "config.yml"
-        result = CliRunner(mix_stderr=False).invoke(main, ["--config-file", str(path), "init"], input="dop_v1_secret\nams3\n")
+        result = CliRunner(mix_stderr=False).invoke(
+            main, ["--config-file", str(path), "init"], input="digital-ocean\ndop_v1_secret\nams3\n"
+        )
         assert result.exit_code == 0, result.output
         text = path.read_text()
-        assert "dop_v1_secret" in text and "ams3" in text
+        assert "digital-ocean:" in text and "access-token: dop_v1_secret" in text and "ams3" in text
         assert stat.S_IMODE(os.stat(path).st_mode) == 0o600
+
+    def test_saves_settings_the_provider_discovered(self, tmp_path, monkeypatch):
+        class DiscoveringProvider(FakeProvider):
+            def saved_config(self):
+                return {"account-id": "acct123"}
+
+        monkeypatch.setattr("bucket.subcommands.init.create_provider", lambda name, cfg: DiscoveringProvider())
+        path = tmp_path / "config.yml"
+        result = CliRunner(mix_stderr=False).invoke(
+            main, ["--config-file", str(path), "init", "--provider", "cloudflare", "--region", "nyc3"], input="cfat_secret\n"
+        )
+        assert result.exit_code == 0, result.output
+        text = path.read_text()
+        assert "cloudflare:" in text and "api-token: cfat_secret" in text and "account-id: acct123" in text
 
     def test_refuses_to_overwrite(self, config_file):
         result = CliRunner(mix_stderr=False).invoke(

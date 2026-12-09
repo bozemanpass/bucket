@@ -12,8 +12,12 @@ on:
 
 jobs:
   e2e:
-    name: "E2E Tests (digital-ocean)"
+    name: "E2E Tests (${{ matrix.provider }})"
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        provider: [digital-ocean, cloudflare]
     environment: e2e
     permissions:
       contents: read
@@ -26,8 +30,22 @@ jobs:
         run: uv python install 3.13
       - name: "Install dependencies"
         run: uv sync
+      # The tests skip themselves when their token is missing, and pytest passes a run in which
+      # every test is skipped. In CI a missing secret is a mistake, so fail instead.
+      - name: "Check the provider's token secret is set"
+        env:
+          TOKEN: ${{ matrix.provider == 'cloudflare' && secrets.E2E_CF_TOKEN || matrix.provider == 'digital-ocean' && secrets.E2E_DO_TOKEN || '' }}
+          SECRET_NAME: ${{ matrix.provider == 'cloudflare' && 'E2E_CF_TOKEN' || 'E2E_DO_TOKEN' }}
+        run: |
+          if [ -z "$TOKEN" ]; then
+            echo "::error::The $SECRET_NAME secret is not set in the e2e environment, so the ${{ matrix.provider }} tests can't run."
+            exit 1
+          fi
       - name: "Run E2E tests"
         env:
+          E2E_PROVIDER: ${{ matrix.provider }}
           E2E_DO_TOKEN: ${{ secrets.E2E_DO_TOKEN }}
-          E2E_REGION: ${{ vars.E2E_REGION }}
+          E2E_CF_TOKEN: ${{ secrets.E2E_CF_TOKEN }}
+          # Each provider gets only its own region variable (E2E_REGION for DigitalOcean, as before); unset means the default.
+          E2E_REGION: ${{ matrix.provider == 'cloudflare' && vars.E2E_CF_REGION || matrix.provider == 'digital-ocean' && vars.E2E_REGION || '' }}
         run: uv run pytest tests/test_e2e.py -v -m e2e
