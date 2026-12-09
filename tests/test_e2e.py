@@ -272,8 +272,15 @@ class TestBucketLifecycle:
     def test_destroy(self, config_file, names):
         run_ok("destroy", "--no-confirm", "--force", names["main"], config_file=config_file)
         run_ok("destroy", "--no-confirm", names["other"], config_file=config_file)
-        listed = run_ok("list", "-q", "--all", config_file=config_file).stdout.split()
-        assert names["main"] not in listed and names["other"] not in listed
+        # Spaces can go on listing a deleted bucket for a while, so allow it time to disappear.
+        deadline = time.monotonic() + 120
+        while True:
+            listed = run_ok("list", "-q", "--all", config_file=config_file).stdout.split()
+            remaining = [n for n in names.values() if n in listed]
+            if not remaining or time.monotonic() > deadline:
+                break
+            time.sleep(5)
+        assert remaining == []
 
     def test_nothing_left_behind(self, names):
         leftovers = [k.name for k in account_keys() if k.is_temporary() or is_test_key(k, names)]
