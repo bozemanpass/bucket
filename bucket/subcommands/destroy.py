@@ -41,8 +41,8 @@ def command(context, confirm, force, all, names):
 
         try:
             provider.delete_bucket(bucket, delete_contents=force)
-        except BucketNotEmptyError:
-            fatal_error(f'Error: bucket "{name}" is not empty. Use --force to delete it along with everything stored in it.')
+        except BucketNotEmptyError as e:
+            fatal_error(f"Error: {e}. Use --force to delete it along with everything stored in it.")
         if not d.opt.quiet:
             info(f'Destroyed bucket "{name}"')
 

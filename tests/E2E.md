@@ -5,6 +5,7 @@ These tests check that `bucket` can create and manage real buckets and access ke
 ```
 E2E_DO_TOKEN=dop_v1_... uv run pytest tests/test_e2e.py -v -m e2e
 E2E_PROVIDER=cloudflare E2E_CF_TOKEN=cfat_... uv run pytest tests/test_e2e.py -v -m e2e
+E2E_PROVIDER=backblaze E2E_B2_KEY_ID=... E2E_B2_KEY=... uv run pytest tests/test_e2e.py -v -m e2e
 ```
 
 or `make test-e2e`, with the same variables set. One run tests one provider; CI runs one job per provider.
@@ -17,10 +18,11 @@ The tests create two buckets named `bucket-cli-e2e-<random>` (one with an access
 - check that a read-only key can read but not write
 - set an allow-all CORS configuration, check that a browser-style preflight request is accepted, and remove it
 - revoke a key and destroy both buckets
+- on Backblaze, check that a bucket still holding old versions of deleted files is destroyed only with `--force`
 
 At the end they check that no keys were left behind. Cleanup also runs if a test fails part way. Other buckets and keys in the account are only read, never changed.
 
-Spaces is billed as a monthly subscription that starts with the account's first bucket. If the test account has no other buckets, running the tests starts that subscription. R2 is billed by use, and the tests stay well within its free allowance.
+Spaces is billed as a monthly subscription that starts with the account's first bucket. If the test account has no other buckets, running the tests starts that subscription. R2 and B2 are billed by use, and the tests stay well within their free allowances.
 
 ## Prerequisites (DigitalOcean)
 
@@ -43,13 +45,27 @@ A Cloudflare account with R2 enabled, and an account API token (made under **Man
 
 As on DigitalOcean, a token that can create tokens can give itself any access to the account, so consider a Cloudflare account that holds nothing but the test buckets.
 
+## Prerequisites (Backblaze)
+
+A Backblaze account with B2 enabled, and an application key made in the web console with access to **All** buckets and the **Read and Write** type of access. The master application key doesn't work. The key must have these capabilities, which a key made that way does:
+
+| Capabilities | Used for |
+|---|---|
+| `listKeys`, `writeKeys`, `deleteKeys` | Issuing, listing and revoking access keys |
+| `listBuckets`, `readBuckets`, `writeBuckets`, `deleteBuckets` | Creating, listing and deleting buckets, and setting CORS |
+| `listFiles`, `readFiles`, `writeFiles`, `deleteFiles` | Listing and deleting objects |
+
+As with the others, a key that can create keys can get any access to the account, so consider a Backblaze account that holds nothing but the test buckets.
+
 ## Environment Variables
 
 | Variable | Required | Description |
 |---|---|---|
-| `E2E_PROVIDER` | No | `digital-ocean` (default) or `cloudflare` |
+| `E2E_PROVIDER` | No | `digital-ocean` (default), `cloudflare` or `backblaze` |
 | `E2E_DO_TOKEN` | For DigitalOcean | DigitalOcean API token (`BUCKET_DO_TOKEN` is accepted as a fallback) |
 | `E2E_CF_TOKEN` | For Cloudflare | Cloudflare account API token (`BUCKET_CF_TOKEN` is accepted as a fallback) |
-| `E2E_REGION` | No | Region for the test buckets (default: `nyc3` on DigitalOcean, `enam` on Cloudflare) |
+| `E2E_B2_KEY_ID` | For Backblaze | The application key's keyID (`BUCKET_B2_KEY_ID` is accepted as a fallback) |
+| `E2E_B2_KEY` | For Backblaze | The applicationKey (`BUCKET_B2_KEY` is accepted as a fallback) |
+| `E2E_REGION` | No | Region for the test buckets (default: `nyc3` on DigitalOcean, `enam` on Cloudflare, the account's only region on Backblaze) |
 
-In CI, the tokens are the `E2E_DO_TOKEN` and `E2E_CF_TOKEN` secrets of the `e2e` environment. The `E2E_REGION` variable sets the DigitalOcean job's region and `E2E_CF_REGION` the Cloudflare job's. A job whose token secret isn't set skips its tests.
+In CI, the credentials are the `E2E_DO_TOKEN`, `E2E_CF_TOKEN`, `E2E_B2_KEY_ID` and `E2E_B2_KEY` secrets of the `e2e` environment. The `E2E_REGION` variable sets the DigitalOcean job's region and `E2E_CF_REGION` the Cloudflare job's. The tests skip themselves when their credentials aren't set, but a CI job whose secrets are missing fails.

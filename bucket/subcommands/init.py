@@ -29,18 +29,35 @@ _TOKEN_HELP = {
         "       Account API Tokens: Edit\n"
         "  4. Continue to summary, Create Token, and copy the token: Cloudflare shows it only once\n"
     ),
+    "backblaze": (
+        "bucket needs a Backblaze application key, which has two parts. To create one:\n"
+        "  1. Log in at https://secure.backblaze.com/user_signin.htm\n"
+        "  2. Under B2 Cloud Storage (left-hand menu), go to Application Keys, then Add a New Application Key\n"
+        "     (not Generate New Master Application Key: the master key won't work)\n"
+        "  3. Give it a name (e.g. 'bucket'), allow access to All buckets, and choose Read and Write.\n"
+        "     Leave the other settings blank\n"
+        "  4. Create New Key, and copy the keyID and the applicationKey: Backblaze shows the applicationKey only once\n"
+    ),
 }
-_TOKEN_KEY = {"digital-ocean": "access-token", "cloudflare": "api-token"}
+# The config key for the provider's secret, and what to call it when asking for it.
+_TOKEN_KEY = {
+    "digital-ocean": ("access-token", "API token"),
+    "cloudflare": ("api-token", "API token"),
+    "backblaze": ("application-key", "applicationKey"),
+}
+# The same, for providers whose secret comes with an ID.
+_KEY_ID_KEY = {"backblaze": ("key-id", "keyID")}
 
 
 @click.command(help="Create the config file, for first-time setup")
 @click.option("--provider", type=click.Choice(KNOWN_PROVIDERS), help="Cloud provider (asked for if not given)")
-@click.option("--access-token", metavar="<TOKEN>", help="API token (asked for if not given)")
+@click.option("--access-token", metavar="<TOKEN>", help="API token, or Backblaze applicationKey (asked for if not given)")
+@click.option("--key-id", metavar="<ID>", help="Backblaze keyID (asked for if not given)")
 @click.option("--region", "-r", metavar="<REGION>", help="Default region for new buckets (asked for if not given)")
 @click.option("--force", is_flag=True, default=False, help="Overwrite an existing config file")
 @click.option("--no-verify", is_flag=True, default=False, help="Don't check the token with the provider before saving it")
 @click.pass_context
-def command(context, provider, access_token, region, force, no_verify):
+def command(context, provider, access_token, key_id, region, force, no_verify):
     config_file = context.obj
     config_path = config.resolve_config_file_path(config_file)
     if Path(config_path).exists() and not force:
@@ -52,14 +69,31 @@ def command(context, provider, access_token, region, force, no_verify):
         else:
             provider = click.prompt("Cloud provider", type=click.Choice(KNOWN_PROVIDERS))
 
-    if not access_token:
-        info(_TOKEN_HELP[provider])
-        access_token = click.prompt("API token", hide_input=True).strip()
+    if key_id and provider not in _KEY_ID_KEY:
+        fatal_error(f"Error: --key-id doesn't apply to {provider}")
 
-    provider_config = {_TOKEN_KEY[provider]: access_token}
+    if not access_token or (provider in _KEY_ID_KEY and not key_id):
+        info(_TOKEN_HELP[provider])
+    provider_config = {}
+    if provider in _KEY_ID_KEY:
+        config_key, prompt = _KEY_ID_KEY[provider]
+        provider_config[config_key] = key_id or click.prompt(prompt).strip()
+    config_key, prompt = _TOKEN_KEY[provider]
+    provider_config[config_key] = access_token or click.prompt(prompt, hide_input=True).strip()
+
     storage = create_provider(provider, provider_config)
+    if not no_verify:
+        try:
+            storage.check_auth()
+        except ProviderError as e:
+            fatal_error(f"Error: the {prompt} was not accepted, so the config file was not written.\n{e}")
+        info(f"{prompt} accepted.")
+
     regions = storage.list_regions()
-    if not region:
+    if not region and len(regions) == 1:
+        region = regions[0]
+        info(f"Region: {region} (the only one your account can use)")
+    elif not region:
         descriptions = storage.region_descriptions()
         if descriptions:
             info("Regions:")
@@ -75,11 +109,6 @@ def command(context, provider, access_token, region, force, no_verify):
     provider_config["region"] = region
 
     if not no_verify:
-        try:
-            storage.check_auth()
-        except ProviderError as e:
-            fatal_error(f"Error: the API token was not accepted, so the config file was not written.\n{e}")
-        info("API token accepted.")
         provider_config.update(storage.saved_config())
 
     if d.opt.dry_run:

@@ -4,7 +4,7 @@ from bucket.di import d
 from bucket.log import info
 from bucket.provider import KEY_PERMISSIONS, PERMISSION_READWRITE
 from bucket.types import MainCmdCtx
-from bucket.util import check_label, find_bucket, key_name, print_credentials
+from bucket.util import check_key_name, check_label, find_bucket, key_name, print_credentials
 
 
 @click.command(help="Issue a new access key for a bucket")
@@ -27,6 +27,7 @@ def command(context, permission, key_label, output, bucket_name):
     check_label(key_label)
     bucket = find_bucket(provider, bucket_name)
     name = key_name(bucket.name, key_label)
+    check_key_name(provider, name)
     if d.opt.dry_run:
         info(f'Dry run: would create {permission} access key "{name}" for bucket "{bucket.name}"')
         return

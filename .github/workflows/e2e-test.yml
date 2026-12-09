@@ -17,7 +17,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        provider: [digital-ocean, cloudflare]
+        provider: [digital-ocean, cloudflare, backblaze]
     environment: e2e
     permissions:
       contents: read
@@ -30,22 +30,36 @@ jobs:
         run: uv python install 3.13
       - name: "Install dependencies"
         run: uv sync
-      # The tests skip themselves when their token is missing, and pytest passes a run in which
+      # The tests skip themselves when their credentials are missing, and pytest passes a run in which
       # every test is skipped. In CI a missing secret is a mistake, so fail instead.
-      - name: "Check the provider's token secret is set"
+      - name: "Check the provider's secrets are set"
         env:
-          TOKEN: ${{ matrix.provider == 'cloudflare' && secrets.E2E_CF_TOKEN || matrix.provider == 'digital-ocean' && secrets.E2E_DO_TOKEN || '' }}
-          SECRET_NAME: ${{ matrix.provider == 'cloudflare' && 'E2E_CF_TOKEN' || 'E2E_DO_TOKEN' }}
+          PROVIDER: ${{ matrix.provider }}
+          E2E_DO_TOKEN: ${{ secrets.E2E_DO_TOKEN }}
+          E2E_CF_TOKEN: ${{ secrets.E2E_CF_TOKEN }}
+          E2E_B2_KEY_ID: ${{ secrets.E2E_B2_KEY_ID }}
+          E2E_B2_KEY: ${{ secrets.E2E_B2_KEY }}
         run: |
-          if [ -z "$TOKEN" ]; then
-            echo "::error::The $SECRET_NAME secret is not set in the e2e environment, so the ${{ matrix.provider }} tests can't run."
-            exit 1
-          fi
+          case "$PROVIDER" in
+            digital-ocean) names="E2E_DO_TOKEN" ;;
+            cloudflare) names="E2E_CF_TOKEN" ;;
+            backblaze) names="E2E_B2_KEY_ID E2E_B2_KEY" ;;
+            *) echo "::error::No secrets listed for provider $PROVIDER."; exit 1 ;;
+          esac
+          for name in $names; do
+            if [ -z "${!name}" ]; then
+              echo "::error::The $name secret is not set in the e2e environment, so the $PROVIDER tests can't run."
+              exit 1
+            fi
+          done
       - name: "Run E2E tests"
         env:
           E2E_PROVIDER: ${{ matrix.provider }}
           E2E_DO_TOKEN: ${{ secrets.E2E_DO_TOKEN }}
           E2E_CF_TOKEN: ${{ secrets.E2E_CF_TOKEN }}
+          E2E_B2_KEY_ID: ${{ secrets.E2E_B2_KEY_ID }}
+          E2E_B2_KEY: ${{ secrets.E2E_B2_KEY }}
           # Each provider gets only its own region variable (E2E_REGION for DigitalOcean, as before); unset means the default.
+          # Backblaze has none: an account has only one region.
           E2E_REGION: ${{ matrix.provider == 'cloudflare' && vars.E2E_CF_REGION || matrix.provider == 'digital-ocean' && vars.E2E_REGION || '' }}
         run: uv run pytest tests/test_e2e.py -v -m e2e

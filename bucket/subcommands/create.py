@@ -6,7 +6,7 @@ from bucket.di import d
 from bucket.log import fatal_error, info
 from bucket.provider import KEY_PERMISSIONS, PERMISSION_READWRITE, BucketExistsError
 from bucket.types import MainCmdCtx
-from bucket.util import bucket_to_json_obj, check_label, cors_rules_from_options, key_name, print_credentials
+from bucket.util import bucket_to_json_obj, check_key_name, check_label, cors_rules_from_options, key_name, print_credentials
 
 
 @click.command(help="Create a bucket, and an access key that can use only that bucket")
@@ -39,6 +39,9 @@ def command(context, region, permission, key_label, no_key, cors_name, cors_allo
     if problem:
         fatal_error(f'Error: invalid bucket name "{name}". {problem}')
     check_label(key_label)
+    if not no_key:
+        # Checked before creating anything, or the bucket would be left without its key.
+        check_key_name(provider, key_name(name, key_label))
     # Read the CORS configuration before creating anything, so a mistake in it stops the command early.
     cors_rules = cors_rules_from_options(command_context.config, cors_name, cors_allow_all)
     if not provider.validate_region(region):
