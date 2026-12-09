@@ -214,7 +214,9 @@ class TestBucketLifecycle:
     def test_read_key_can_read_but_not_write(self, names):
         s3 = s3_client(self.creds["read"])
         assert s3.get_object(Bucket=names["main"], Key="hello.txt")["Body"].read() == b"hello"
-        assert error_code(lambda: s3.delete_object(Bucket=names["main"], Key="hello.txt")) == "AccessDenied"
+        # R2 answers Unauthorized here, though it answers AccessDenied to a refused upload.
+        refused = error_code(lambda: s3.delete_object(Bucket=names["main"], Key="hello.txt"))
+        assert refused in ("AccessDenied", "Unauthorized")
         assert_write_refused(self.creds["read"], names["main"])
         # The upload really was refused, however the provider said so.
         listed = s3.list_objects_v2(Bucket=names["main"])["Contents"]
