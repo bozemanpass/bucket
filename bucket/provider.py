@@ -174,6 +174,18 @@ class StorageProvider(ABC):
     def validate_region(self, region) -> bool:
         return region in self.list_regions()
 
+    def region_descriptions(self) -> dict:
+        """Plain descriptions of region names that don't explain themselves, keyed by region."""
+        return {}
+
+    def signing_region(self, region) -> str:
+        """The region name an application should give its S3 client for a bucket in this region."""
+        return region
+
+    def saved_config(self) -> dict:
+        """Settings the provider worked out for itself, such as an account ID, for init to write to the config file."""
+        return {}
+
     def first_bucket_notice(self) -> str:
         """A message for a user about to create their first bucket, e.g. about billing; None for no message."""
         return None

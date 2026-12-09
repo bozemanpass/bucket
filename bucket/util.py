@@ -100,13 +100,14 @@ def key_permission(key: AccessKey, bucket_name: str) -> str:
 def print_credentials(provider: StorageProvider, bucket: Bucket, key: AccessKey, fmt: str):
     """Print everything an application needs to use the bucket, in the requested format."""
     endpoint = provider.endpoint_url(bucket.region)
+    region = provider.signing_region(bucket.region)
     permission = key_permission(key, bucket.name)
     if fmt == "json":
         output(
             json.dumps(
                 {
                     "endpoint": endpoint,
-                    "region": bucket.region,
+                    "region": region,
                     "bucket": bucket.name,
                     "access_key": key.access_key,
                     "secret_key": key.secret_key,
@@ -118,7 +119,7 @@ def print_credentials(provider: StorageProvider, bucket: Bucket, key: AccessKey,
         )
     elif fmt == "env":
         output(f"AWS_ENDPOINT_URL={endpoint}")
-        output(f"AWS_REGION={bucket.region}")
+        output(f"AWS_REGION={region}")
         output(f"AWS_ACCESS_KEY_ID={key.access_key}")
         output(f"AWS_SECRET_ACCESS_KEY={key.secret_key}")
         output(f"S3_BUCKET={bucket.name}")
@@ -126,7 +127,7 @@ def print_credentials(provider: StorageProvider, bucket: Bucket, key: AccessKey,
         output("Enter these settings in the application that will use the bucket:")
         output("")
         output(f"  Endpoint:    {endpoint}")
-        output(f"  Region:      {bucket.region}")
+        output(f"  Region:      {region}")
         output(f"  Bucket:      {bucket.name}")
         output(f"  Access key:  {key.access_key}")
         output(f"  Secret key:  {key.secret_key}")

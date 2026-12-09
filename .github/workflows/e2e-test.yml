@@ -12,8 +12,12 @@ on:
 
 jobs:
   e2e:
-    name: "E2E Tests (digital-ocean)"
+    name: "E2E Tests (${{ matrix.provider }})"
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        provider: [digital-ocean, cloudflare]
     environment: e2e
     permissions:
       contents: read
@@ -28,6 +32,9 @@ jobs:
         run: uv sync
       - name: "Run E2E tests"
         env:
+          E2E_PROVIDER: ${{ matrix.provider }}
           E2E_DO_TOKEN: ${{ secrets.E2E_DO_TOKEN }}
-          E2E_REGION: ${{ vars.E2E_REGION }}
+          E2E_CF_TOKEN: ${{ secrets.E2E_CF_TOKEN }}
+          # Each provider gets only its own region variable (E2E_REGION for DigitalOcean, as before); unset means the default.
+          E2E_REGION: ${{ matrix.provider == 'cloudflare' && vars.E2E_CF_REGION || matrix.provider == 'digital-ocean' && vars.E2E_REGION || '' }}
         run: uv run pytest tests/test_e2e.py -v -m e2e

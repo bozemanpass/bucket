@@ -18,8 +18,19 @@ _TOKEN_HELP = {
         "     or Custom Scopes with the 'spaces_key' create, read and delete scopes\n"
         "  4. Copy the token: DigitalOcean shows it only once\n"
     ),
+    "cloudflare": (
+        "bucket needs a Cloudflare account API token. To create one:\n"
+        "  1. Log in at https://dash.cloudflare.com. If you haven't used R2 before, open R2 Object Storage\n"
+        "     (under Storage & databases) and follow the steps to enable it\n"
+        "  2. Go to Manage Account, then Account API Tokens, then Create Token, then Create Custom Token\n"
+        "     (not the R2 'Manage API tokens' page, and not the API Tokens page under My Profile)\n"
+        "  3. Give it a name (e.g. 'bucket') and add these two permissions, both at the Account level:\n"
+        "       Workers R2 Storage: Edit\n"
+        "       Account API Tokens: Edit\n"
+        "  4. Continue to summary, Create Token, and copy the token: Cloudflare shows it only once\n"
+    ),
 }
-_TOKEN_KEY = {"digital-ocean": "access-token"}
+_TOKEN_KEY = {"digital-ocean": "access-token", "cloudflare": "api-token"}
 
 
 @click.command(help="Create the config file, for first-time setup")
@@ -49,6 +60,11 @@ def command(context, provider, access_token, region, force, no_verify):
     storage = create_provider(provider, provider_config)
     regions = storage.list_regions()
     if not region:
+        descriptions = storage.region_descriptions()
+        if descriptions:
+            info("Regions:")
+            for r in regions:
+                info(f"  {r:<6}  {descriptions.get(r, '')}")
         region = click.prompt(
             "Default region for new buckets (pick one near where the bucket will be used)",
             type=click.Choice(regions),
@@ -64,6 +80,7 @@ def command(context, provider, access_token, region, force, no_verify):
         except ProviderError as e:
             fatal_error(f"Error: the API token was not accepted, so the config file was not written.\n{e}")
         info("API token accepted.")
+        provider_config.update(storage.saved_config())
 
     if d.opt.dry_run:
         info(f"Dry run: would write config file {config_path}")

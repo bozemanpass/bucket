@@ -5,11 +5,11 @@ suite. They must be invoked explicitly:
 
     uv run pytest tests/test_e2e.py -v -m e2e
 
-Required environment variables (DigitalOcean):
+Environment variables:
+    E2E_PROVIDER    - digital-ocean (the default) or cloudflare
     E2E_DO_TOKEN    - DigitalOcean API token (BUCKET_DO_TOKEN is also accepted)
-
-Optional environment variables:
-    E2E_REGION      - Region for the test buckets (default: nyc3)
+    E2E_CF_TOKEN    - Cloudflare account API token (BUCKET_CF_TOKEN is also accepted)
+    E2E_REGION      - Region for the test buckets (default: nyc3 on DigitalOcean, enam on Cloudflare)
 
 The tests create two buckets named bucket-cli-e2e-<random>, check that the keys
 `bucket` issues work and are limited to their bucket, and destroy everything they
@@ -20,19 +20,28 @@ See tests/E2E.md.
 import json
 import os
 import subprocess
+import time
 import uuid
 
 import pytest
 
 from bucket.constants import OWNER_KEY_NAME_PREFIX
 
-E2E_DO_TOKEN = os.environ.get("E2E_DO_TOKEN") or os.environ.get("BUCKET_DO_TOKEN")
-# `or` rather than a get() default: a workflow input left blank arrives as "".
-E2E_REGION = os.environ.get("E2E_REGION") or "nyc3"
+# Per provider: the config key for the token, the variables it may come from, and the default region.
+PROVIDERS = {
+    "digital-ocean": ("access-token", ("E2E_DO_TOKEN", "BUCKET_DO_TOKEN"), "nyc3"),
+    "cloudflare": ("api-token", ("E2E_CF_TOKEN", "BUCKET_CF_TOKEN"), "enam"),
+}
+# `or` rather than get() defaults: a workflow input left blank arrives as "".
+E2E_PROVIDER = os.environ.get("E2E_PROVIDER") or "digital-ocean"
+TOKEN_KEY, TOKEN_VARS, DEFAULT_REGION = PROVIDERS[E2E_PROVIDER]
+TOKEN_VAR = next((v for v in TOKEN_VARS if os.environ.get(v)), None)
+E2E_REGION = os.environ.get("E2E_REGION") or DEFAULT_REGION
+PROVIDER_CONFIG = {TOKEN_KEY: os.environ.get(TOKEN_VAR or "", ""), "region": E2E_REGION}
 
 pytestmark = [
     pytest.mark.e2e,
-    pytest.mark.skipif(not E2E_DO_TOKEN, reason="E2E_DO_TOKEN is not set"),
+    pytest.mark.skipif(not TOKEN_VAR, reason=f"{TOKEN_VARS[0]} is not set"),
 ]
 
 
@@ -79,18 +88,23 @@ def is_test_key(key, names):
 
 
 def account_keys():
-    """Every Spaces key in the account, read directly so temporary keys are included."""
-    from bucket.providers.digitalocean import DigitalOceanProvider
+    """Every key in the account, read directly so temporary keys are included."""
+    from bucket.providers import create_provider
 
-    return DigitalOceanProvider({"access-token": E2E_DO_TOKEN}).list_keys()
+    return create_provider(E2E_PROVIDER, PROVIDER_CONFIG).list_keys()
+
+
+def signing_region():
+    from bucket.providers import create_provider
+
+    return create_provider(E2E_PROVIDER, PROVIDER_CONFIG).signing_region(E2E_REGION)
 
 
 @pytest.fixture(scope="module")
 def config_file(tmp_path_factory):
     path = tmp_path_factory.mktemp("e2e") / "config.yml"
     # The token is referenced, not written into the file.
-    env_var = "E2E_DO_TOKEN" if os.environ.get("E2E_DO_TOKEN") else "BUCKET_DO_TOKEN"
-    path.write_text(f"digital-ocean:\n    access-token: ${{{env_var}}}\n    region: {E2E_REGION}\n")
+    path.write_text(f"{E2E_PROVIDER}:\n    {TOKEN_KEY}: ${{{TOKEN_VAR}}}\n    region: {E2E_REGION}\n")
     return path
 
 
@@ -126,7 +140,7 @@ class TestBucketLifecycle:
         result = run_ok("create", names["main"], "-o", "json", config_file=config_file)
         creds = json.loads(result.stdout)
         assert creds["bucket"] == names["main"]
-        assert creds["region"] == E2E_REGION
+        assert creds["region"] == signing_region()
         assert creds["permission"] == "readwrite"
         assert creds["access_key"] and creds["secret_key"]
         TestBucketLifecycle.creds["readwrite"] = creds
@@ -189,7 +203,13 @@ class TestBucketLifecycle:
 
         url = f"{self.creds['readwrite']['endpoint']}/{names['main']}/hello.txt"
         headers = {"Origin": "https://example.com", "Access-Control-Request-Method": "PUT"}
-        response = requests.options(url, headers=headers, timeout=30)
+        # R2 takes a few seconds to apply a new CORS configuration (Cloudflare says up to 30).
+        deadline = time.monotonic() + 60
+        while True:
+            response = requests.options(url, headers=headers, timeout=30)
+            if response.ok or time.monotonic() > deadline:
+                break
+            time.sleep(3)
         assert response.ok and response.headers.get("Access-Control-Allow-Origin") in ("*", "https://example.com")
         run_ok("remove-cors", names["main"], config_file=config_file)
         assert json.loads(run_ok("info", names["main"], "-o", "json", config_file=config_file).stdout)["cors"] == []

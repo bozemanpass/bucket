@@ -3,9 +3,11 @@ CLI utility to create and manage object storage (S3) buckets
 
 `bucket` is for people who need an S3-compatible storage bucket, for example because an application they run wants somewhere to put its backups, but who aren't experts in S3 or in the cloud provider's console. One command creates the bucket and an access key that can use only that bucket, and prints the settings to enter into the application.
 
-Supports [DigitalOcean Spaces](https://www.digitalocean.com/products/spaces). It is a sibling of [machine](https://github.com/stirlingbridge/machine), which does the same job for virtual machines.
+Supports [DigitalOcean Spaces](https://www.digitalocean.com/products/spaces) and [Cloudflare R2](https://www.cloudflare.com/developer-platform/products/r2/). It is a sibling of [machine](https://github.com/stirlingbridge/machine), which does the same job for virtual machines.
 
 ## Quick start
+
+The steps below use DigitalOcean. For Cloudflare, see [Quick start on Cloudflare](#quick-start-on-cloudflare).
 
 1. Make a [DigitalOcean](https://www.digitalocean.com/) account and add a payment method.
 2. Create an API token: in the DigitalOcean control panel, go to **API**, then **Tokens**, then **Generate New Token**. Choose **Full Access**, or **Custom Scopes** with the `spaces_key` create, read and delete scopes. Copy the token.
@@ -21,6 +23,22 @@ Supports [DigitalOcean Spaces](https://www.digitalocean.com/products/spaces). It
    This prints the endpoint, region, bucket name, access key and secret key to enter into your application. **The secret key is shown only once.**
 
 DigitalOcean bills Spaces as a monthly subscription that starts with your first bucket; see their [pricing page](https://www.digitalocean.com/pricing/spaces-object-storage).
+
+### Quick start on Cloudflare
+
+1. Make a [Cloudflare](https://dash.cloudflare.com/sign-up) account. In the dashboard, open **R2 Object Storage** (under **Storage & databases**) and follow the steps to enable R2, which asks for a payment method even though there is a free allowance.
+2. Create an account API token. Cloudflare has several pages for making tokens, and only this one gives a token `bucket` can use:
+   - go to **Manage Account**, then **Account API Tokens**, then **Create Token**, then **Create Custom Token** (not the **Manage API tokens** page inside R2, and not **API Tokens** under **My Profile**);
+   - give it a name, such as `bucket`, and add two permissions, both at the **Account** level: **Workers R2 Storage: Edit** and **Account API Tokens: Edit**;
+   - choose **Continue to summary**, then **Create Token**, and copy the token.
+3. Run:
+   ```
+   bucket init --provider cloudflare
+   ```
+   Paste the token when asked, and pick the region nearest to where the bucket will be used.
+4. Create a bucket with `bucket create my-app-backups`, as on DigitalOcean.
+
+Cloudflare bills R2 by use: storage and requests beyond a monthly free allowance, with no charge for downloads. See their [pricing page](https://developers.cloudflare.com/r2/pricing/).
 
 ## Install
 
@@ -44,7 +62,7 @@ sudo mv bucket /usr/local/bin/
 
 ### Config File
 
-Settings are in `~/.config/bucket/config.yml`, which `bucket init` creates (readable only by you, since it holds the API token). You can also write it by hand:
+Settings are in `~/.config/bucket/config.yml`, which `bucket init` creates (readable only by you, since it holds the API token). You can also write it by hand. For DigitalOcean:
 
 ```yaml
 digital-ocean:
@@ -56,6 +74,21 @@ digital-ocean:
 |-----|----------|-------------|
 | `access-token` | Yes | DigitalOcean API token, with Full Access or the `spaces_key` create, read and delete scopes |
 | `region` | Yes | Default region for new buckets (see `bucket regions`) |
+
+For Cloudflare:
+
+```yaml
+cloudflare:
+    api-token: cfat_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+    account-id: 0123456789abcdef0123456789abcdef
+    region: enam
+```
+
+| Key | Required | Description |
+|-----|----------|-------------|
+| `api-token` | Yes | Cloudflare account API token with the **Workers R2 Storage: Edit** and **Account API Tokens: Edit** permissions (see [Quick start on Cloudflare](#quick-start-on-cloudflare)) |
+| `account-id` | No | The Cloudflare account to use. `init` fills it in; it is only needed if the token can use more than one account |
+| `region` | Yes | Default location for new buckets: `wnam`, `enam`, `weur`, `eeur`, `apac` or `oc` (see `bucket regions`) |
 
 If more than one provider section is present, add a `provider:` key to select one.
 
@@ -144,7 +177,7 @@ An entry is one rule, as above, or a list of rules. Each rule has these keys:
 
 `bucket` keeps track of the buckets and keys it created, and by default `list`, `list-keys`, `destroy`, `revoke-key`, `set-cors` and `remove-cors` only deal with those. Pass `--all` to include everything else in the account.
 
-Every key `bucket` issues is named `bucket-cli-<bucket>-<label>`, where the label is `app` unless you choose another with `--key-label`. Spaces has no bucket tags (it rejects tagging requests as not implemented), so to record that it created a bucket, `bucket` also makes a key named `bucket-cli-owner-<bucket>`. That key has no permissions at all, so DigitalOcean refuses every request made with it, and its secret is never kept: it is only a marker, and `destroy` removes it along with the bucket. You'll see these keys in the DigitalOcean control panel; leave them alone, or `bucket` will stop recognizing the bucket as its own.
+Every key `bucket` issues is named `bucket-cli-<bucket>-<label>`, where the label is `app` unless you choose another with `--key-label`. Neither Spaces nor R2 has bucket tags (both reject tagging requests as not implemented), so to record that it created a bucket, `bucket` also makes a key named `bucket-cli-owner-<bucket>`. It is only a marker: the provider refuses every request made with it, its secret is never kept, and `destroy` removes it along with the bucket. On DigitalOcean it is a Spaces key with no permissions; on Cloudflare it is an API token whose only policy denies access to the bucket. You'll see these keys in the provider's dashboard; leave them alone, or `bucket` will stop recognizing the bucket as its own.
 
 ### How it works on DigitalOcean
 
@@ -157,12 +190,26 @@ Some Spaces behavior that shapes how `bucket` works, measured on a live account:
 - Creating a Spaces key takes about 5 seconds and deleting one about 2, so the temporary key adds about 7 seconds to every command that touches buckets. New keys work as soon as the API returns them, but `bucket` retries for up to 90 seconds in case they don't.
 - Key names are limited to 3-128 characters. The longest name `bucket` can make (a 63-character bucket name with a 32-character label) is 107.
 
+### How it works on Cloudflare
+
+On Cloudflare, an R2 access key is an API token. `bucket` issues a token whose only permissions are to read (and, for a `readwrite` key, write) the objects in one bucket. Its S3 access key is the token's ID, and its secret key is the SHA-256 hash of the token's value, which Cloudflare shows only when the token is created. That is why the API token in the config file needs **Account API Tokens: Edit**: it makes the per-bucket tokens. Keys show up in the dashboard under **Manage Account**, **Account API Tokens**; `list-keys --all` lists every account token, including the one in the config file, which `bucket` reports as a key with access to every bucket.
+
+Buckets, their locations and their CORS rules are handled through the Cloudflare API. For listing and deleting objects, `bucket` turns the API token from the config file into an S3 key in the same way, so, unlike on DigitalOcean, no temporary key is needed.
+
+Some R2 behavior that shapes how `bucket` works, measured on a live account:
+- Every bucket in an account has the same S3 endpoint, `https://<account-id>.r2.cloudflarestorage.com`, and applications should use the region `auto`, which is what `bucket` prints. A bucket's region (`enam` and so on) is a location hint, which Cloudflare treats as a preference.
+- Bucket names need only be unique within your account, not among all Cloudflare customers.
+- A new key takes about 3 seconds to start working; `bucket` waits for that before printing it, so the settings work straight away.
+- A new CORS configuration takes a few seconds to apply (Cloudflare says up to 30).
+- Buckets in a jurisdiction (such as the EU jurisdiction) aren't supported: `bucket` neither creates nor lists them.
+- API token names are limited to 120 characters, which still fits the longest name `bucket` makes.
+
 ## Development
 
 `bucket` is written in Python (3.10 or later) and licensed under AGPL-3.0-only. It follows the conventions of its sibling, [machine](https://github.com/stirlingbridge/machine).
 
 - **CLI framework:** [Click](https://click.palletsprojects.com/) 8.1.7
-- **Provider APIs:** requests for the DigitalOcean REST API (Spaces keys), boto3 for the S3 API (buckets and objects)
+- **Provider APIs:** requests for the DigitalOcean REST API (Spaces keys) and the Cloudflare API (R2 buckets, CORS and API tokens), boto3 for the S3 API (buckets and objects)
 - **Config:** ruamel.yaml
 - **Build tooling:** [uv](https://docs.astral.sh/uv/) for dependency management, hatchling as the build backend, [shiv](https://github.com/linkedin/shiv) for the single-file executable
 - **Lint and format:** ruff, with line length 132, maximum complexity 25 and E203 ignored (see `pyproject.toml`)
@@ -171,7 +218,7 @@ Some Spaces behavior that shapes how `bucket` works, measured on a live account:
 uv sync                     # Install dependencies (creates .venv)
 uv run bucket --help        # Run the CLI
 uv run pytest tests/        # Run unit tests
-make test-e2e               # Run end-to-end tests against a real account (needs E2E_DO_TOKEN)
+make test-e2e               # Run end-to-end tests against a real account (needs E2E_DO_TOKEN, or E2E_PROVIDER=cloudflare and E2E_CF_TOKEN)
 ./sh/lint.sh [--fix]        # Lint and format check; --fix reformats first
 ./sh/build-package.sh       # Build build/bucket, a single-file shiv executable
 ```
@@ -190,6 +237,8 @@ bucket/              # Main package
   providers/         # Provider implementations
     __init__.py      # Provider registry and factory
     digitalocean.py  # DigitalOcean Spaces provider
+    cloudflare.py    # Cloudflare R2 provider
+    s3.py            # S3 bucket operations shared by the providers (CORS, usage, emptying and deleting)
   subcommands/       # One module per Click subcommand
 tests/               # pytest; fake_provider.py is an in-memory provider for CLI tests
 sh/                  # Shell scripts (build, lint, dev setup)
@@ -198,6 +247,7 @@ sh/                  # Shell scripts (build, lint, dev setup)
 ### Conventions
 
 - Status messages go to stderr and results to stdout, so `-o json` output can be piped.
-- Each provider records which buckets the tool created, through `mark_owned`, `unmark_owned` and `owned_bucket_names`. A provider with bucket tags can use those; DigitalOcean uses the marker keys described in [What counts as created by this tool](#what-counts-as-created-by-this-tool).
+- Each provider records which buckets the tool created, through `mark_owned`, `unmark_owned` and `owned_bucket_names`. A provider with bucket tags can use those; DigitalOcean and Cloudflare use the marker keys described in [What counts as created by this tool](#what-counts-as-created-by-this-tool).
+- A provider whose applications need a different S3 region from the bucket's own region name overrides `signing_region` (Cloudflare returns `auto`). `region_descriptions` gives plain names for cryptic region codes, and `saved_config` returns settings `init` should write, such as Cloudflare's account ID.
 - Providers release anything temporary, such as DigitalOcean's temporary key, in `close()`. The CLI registers it with Click's `call_on_close`, so it runs however the command ends.
 - The minimum token scopes (`spaces_key` create, read and delete) follow from the API calls the code makes. The end-to-end tests pass in CI with a token limited to those plus `spaces:read` and `spaces:update`, which aren't used. A token with no scopes beyond the three `spaces_key` ones hasn't been tested.
