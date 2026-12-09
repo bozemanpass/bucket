@@ -3,11 +3,11 @@ CLI utility to create and manage object storage (S3) buckets
 
 `bucket` is for people who need an S3-compatible storage bucket, for example because an application they run wants somewhere to put its backups, but who aren't experts in S3 or in the cloud provider's console. One command creates the bucket and an access key that can use only that bucket, and prints the settings to enter into the application.
 
-Supports [DigitalOcean Spaces](https://www.digitalocean.com/products/spaces), [Cloudflare R2](https://www.cloudflare.com/developer-platform/products/r2/) and [Backblaze B2](https://www.backblaze.com/cloud-storage). It is a sibling of [machine](https://github.com/stirlingbridge/machine), which does the same job for virtual machines.
+Supports [DigitalOcean Spaces](https://www.digitalocean.com/products/spaces), [Cloudflare R2](https://www.cloudflare.com/developer-platform/products/r2/), [Backblaze B2](https://www.backblaze.com/cloud-storage) and [Amazon S3](https://aws.amazon.com/s3/) on AWS. It is a sibling of [machine](https://github.com/stirlingbridge/machine), which does the same job for virtual machines.
 
 ## Quick start
 
-The steps below use DigitalOcean. For the others, see [Quick start on Cloudflare](#quick-start-on-cloudflare) and [Quick start on Backblaze](#quick-start-on-backblaze).
+The steps below use DigitalOcean. For the others, see [Quick start on Cloudflare](#quick-start-on-cloudflare), [Quick start on Backblaze](#quick-start-on-backblaze) and [Quick start on AWS](#quick-start-on-aws).
 
 1. Make a [DigitalOcean](https://www.digitalocean.com/) account and add a payment method.
 2. Create an API token: in the DigitalOcean control panel, go to **API**, then **Tokens**, then **Generate New Token**. Choose **Full Access**, or **Custom Scopes** with the `spaces_key` create, read and delete scopes. Copy the token.
@@ -54,6 +54,23 @@ Cloudflare bills R2 by use: storage and requests beyond a monthly free allowance
 4. Create a bucket with `bucket create my-app-backups`, as on DigitalOcean. Backblaze bucket names are shared by all its customers, so you may need a more distinctive name.
 
 Backblaze bills B2 by use: storage beyond a free allowance, and downloads beyond three times the amount you store. See their [pricing page](https://www.backblaze.com/cloud-storage/pricing).
+
+### Quick start on AWS
+
+1. Make an [AWS](https://aws.amazon.com/) account. If you choose the free plan, **upgrade to the paid plan before you store anything you want to keep**: when the free plan ends, after six months at most, AWS closes the account and you lose what is in it.
+2. Run:
+   ```
+   bucket init --provider aws
+   ```
+   This prints a short script. Log in to the [AWS console](https://console.aws.amazon.com), open **CloudShell** (the `>_` icon in the bar at the top of the page), and paste the script there. It makes an AWS user named `bucket-admin`, and prints an access key ID and a secret access key.
+
+   If CloudShell says that your account verification is in progress, wait and try again: AWS says this can take up to two days for a new account. If it goes on longer, open an **Account and billing** case with AWS Support, which is free. To avoid the wait, see [Setting up AWS without CloudShell](#setting-up-aws-without-cloudshell).
+
+   Keep this key safe. It controls all the S3 buckets in your AWS account, but nothing else in the account.
+3. Paste the access key ID and the secret access key when `bucket init` asks for them, and pick the region nearest to where the bucket will be used.
+4. Create a bucket with `bucket create my-app-backups`, as on DigitalOcean. AWS bucket names are shared by all its customers, so you may need a more distinctive name.
+
+AWS bills S3 by use: storage, requests and downloads. Downloading data can cost several times more than storing it for a month. See their [pricing page](https://aws.amazon.com/s3/pricing/).
 
 ## Install
 
@@ -119,6 +136,21 @@ backblaze:
 | `key-id` | Yes | The keyID of a Backblaze application key with **Read and Write** access to **All** buckets (see [Quick start on Backblaze](#quick-start-on-backblaze)). Put it in quotes, because YAML can mistake it for a number |
 | `application-key` | Yes | The applicationKey that goes with it |
 | `region` | Yes | Your account's region, which `init` fills in. It is also part of the endpoint the web console shows for each bucket, `s3.<region>.backblazeb2.com` |
+
+For AWS:
+
+```yaml
+aws:
+    access-key-id: AKIAXXXXXXXXXXXXXXXX
+    secret-access-key: xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+    region: us-west-2
+```
+
+| Key | Required | Description |
+|-----|----------|-------------|
+| `access-key-id` | Yes | The ID of the access key made by the script that `bucket init` prints (see [Quick start on AWS](#quick-start-on-aws)) |
+| `secret-access-key` | Yes | The secret access key that goes with it |
+| `region` | Yes | Default region for new buckets (see `bucket regions`) |
 
 If more than one provider section is present, add a `provider:` key to select one.
 
@@ -207,7 +239,7 @@ An entry is one rule, as above, or a list of rules. Each rule has these keys:
 
 `bucket` keeps track of the buckets and keys it created, and by default `list`, `list-keys`, `destroy`, `revoke-key`, `set-cors` and `remove-cors` only deal with those. Pass `--all` to include everything else in the account.
 
-Every key `bucket` issues is named `bucket-cli-<bucket>-<label>`, where the label is `app` unless you choose another with `--key-label`. On Backblaze, `bucket` records that it created a bucket in the bucket's own metadata (its bucket info), as `created-by: bucket-cli`.
+Every key `bucket` issues is named `bucket-cli-<bucket>-<label>`, where the label is `app` unless you choose another with `--key-label`. On Backblaze, `bucket` records that it created a bucket in the bucket's own metadata (its bucket info), as `created-by: bucket-cli`. On AWS, it gives the bucket a tag that says the same.
 
 Neither Spaces nor R2 has bucket tags (both reject tagging requests as not implemented), so there, to record that it created a bucket, `bucket` also makes a key named `bucket-cli-owner-<bucket>`. It is only a marker: the provider refuses every request made with it, its secret is never kept, and `destroy` removes it along with the bucket. On DigitalOcean it is a Spaces key with no permissions; on Cloudflare it is an API token whose only policy denies access to the bucket. You'll see these keys in the provider's dashboard; leave them alone, or `bucket` will stop recognizing the bucket as its own.
 
@@ -254,12 +286,40 @@ Some B2 behavior that shapes how `bucket` works, measured on a live account:
 
 CORS rules set in the Backblaze web console or through its own API aren't visible to the S3 API, so `info` doesn't show them.
 
+### How it works on AWS
+
+AWS support is for people who want a bucket and a key for it, as on the other providers. It leaves out most of what S3 can do: there are no options for storage classes, bucket policies, public buckets, encryption keys, versioning, single sign-on, AWS profiles or roles. If you need those, use AWS's own tools. New buckets get AWS's defaults: private, encrypted and without versioning.
+
+On AWS, an access key belongs to a user in IAM, AWS's access control system. `bucket` makes a user for each key name, with a policy that allows the use of one bucket, and deletes the user along with its last key. You'll see these users in the console under **IAM**, **Users**.
+
+The key in the config file belongs to the user `bucket-admin`, made by the script that `bucket init` prints. Its policy allows everything in S3. In IAM, it can look up which users and keys exist, but it can only create or change users under the path `/bucket-cli/`, and only ones limited to S3 by a [permissions boundary](https://docs.aws.amazon.com/IAM/latest/UserGuide/access_policies_boundaries.html). So if the key leaks, the S3 data in the account is exposed, but the key can't be used to take over the account or to run up bills on other services. Running the script again makes another key, for example to replace a lost one. AWS allows the user two, so delete the old one in the console.
+
+#### Setting up AWS without CloudShell
+
+The script that `bucket init` prints can be replaced by these steps in the AWS console, under **IAM**:
+1. Go to **Policies**, then **Create policy**, then **JSON**. Replace what is there with the part of the script from the first `{` to the last `}` (leave out the quotes around it). Name the policy `bucket-admin`.
+2. Go to **Users**, then **Create user**. Name the user `bucket-admin`, without access to the console. Choose **Attach policies directly**, and select the `bucket-admin` policy.
+3. Open the new user, and under **Security credentials** choose **Create access key**. Copy the access key ID and the secret access key.
+
+Some AWS differences to know about:
+- A revoked key can go on working for a minute or so.
+- Keys with the same name must have the same access, and there can be only two of them. To replace a lost key, `create-key` adds a second one; revoke the first before making a third. For different access, use another `--key-label`.
+- Key names are limited to 64 characters. With the default label, `app`, that limits bucket names to 49.
+- `list-keys --all` shows the keys of the account's other users with `unknown` access, because it could come from many places. `revoke-key --all` won't revoke them: use the AWS console.
+- Some companies' AWS accounts don't allow IAM users. `bucket` can't work there.
+
+Some AWS behavior that shapes how `bucket` works, measured on a live account:
+- A new key takes about 8 seconds to start working; `bucket` waits until it has worked several times running before printing it.
+- S3 lists buckets from every region in one request, but gives their regions only if the request sets a page size.
+- A bucket can be tagged as it is created, so it is never left without its tag.
+- `bucket` offers the 17 regions that every account can use, not those that an account must opt in to.
+
 ## Development
 
 `bucket` is written in Python (3.10 or later) and licensed under AGPL-3.0-only. It follows the conventions of its sibling, [machine](https://github.com/stirlingbridge/machine).
 
 - **CLI framework:** [Click](https://click.palletsprojects.com/) 8.1.7
-- **Provider APIs:** requests for the DigitalOcean REST API (Spaces keys), the Cloudflare API (R2 buckets, CORS and API tokens) and the Backblaze B2 API (buckets and application keys), boto3 for the S3 API (buckets and objects)
+- **Provider APIs:** requests for the DigitalOcean REST API (Spaces keys), the Cloudflare API (R2 buckets, CORS and API tokens) and the Backblaze B2 API (buckets and application keys), boto3 for the S3 API (buckets and objects) and AWS IAM
 - **Config:** ruamel.yaml
 - **Build tooling:** [uv](https://docs.astral.sh/uv/) for dependency management, hatchling as the build backend, [shiv](https://github.com/linkedin/shiv) for the single-file executable
 - **Lint and format:** ruff, with line length 132, maximum complexity 25 and E203 ignored (see `pyproject.toml`)
@@ -289,7 +349,8 @@ bucket/              # Main package
     digitalocean.py  # DigitalOcean Spaces provider
     cloudflare.py    # Cloudflare R2 provider
     backblaze.py     # Backblaze B2 provider
-    s3.py            # S3 bucket operations shared by the providers (CORS, usage, emptying and deleting)
+    aws.py           # AWS provider, and the script that makes its access key
+    s3.py            # S3 operations shared by the providers (CORS, usage, emptying and deleting, waiting for new keys)
   subcommands/       # One module per Click subcommand
 tests/               # pytest; fake_provider.py is an in-memory provider for CLI tests
 sh/                  # Shell scripts (build, lint, dev setup)
@@ -298,7 +359,8 @@ sh/                  # Shell scripts (build, lint, dev setup)
 ### Conventions
 
 - Status messages go to stderr and results to stdout, so `-o json` output can be piped.
-- Each provider records which buckets the tool created, through `mark_owned`, `unmark_owned` and `owned_bucket_names`. A provider that can store metadata on a bucket should use that, as Backblaze does; DigitalOcean and Cloudflare use the marker keys described in [What counts as created by this tool](#what-counts-as-created-by-this-tool).
+- Each provider records which buckets the tool created, through `mark_owned`, `unmark_owned` and `owned_bucket_names`. A provider that can store metadata on a bucket should use that, as Backblaze and AWS do; DigitalOcean and Cloudflare use the marker keys described in [What counts as created by this tool](#what-counts-as-created-by-this-tool).
 - A provider whose applications need a different S3 region from the bucket's own region name overrides `signing_region` (Cloudflare returns `auto`). `region_descriptions` gives plain names for cryptic region codes, and `saved_config` returns settings `init` should write, such as Cloudflare's account ID. `validate_key_name` rejects access key names the provider won't accept, before anything is created.
 - Providers release anything temporary, such as DigitalOcean's temporary key, in `close()`. The CLI registers it with Click's `call_on_close`, so it runs however the command ends.
+- On AWS, `SETUP_SCRIPT` in `aws.py` sets what `bucket` is allowed to do. A change that needs another permission means every user has to update their `bucket-admin` policy, so avoid it if you can. Never add an IAM permission that could change users outside `/bucket-cli/`, or create users or set their policies without the permissions boundary condition: either would let the key take over the AWS account.
 - The minimum token scopes (`spaces_key` create, read and delete) follow from the API calls the code makes. The end-to-end tests pass in CI with a token limited to those plus `spaces:read` and `spaces:update`, which aren't used. A token with no scopes beyond the three `spaces_key` ones hasn't been tested.

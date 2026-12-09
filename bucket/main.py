@@ -96,14 +96,21 @@ def _friendly_provider_error(e) -> str:
     """Turn a raw provider or S3 exception into a clear, actionable message."""
     detail = str(e).strip()
     lowered = detail.lower()
-    auth_markers = ("unable to authenticate", "unauthorized", "(401)", "invalidaccesskeyid", "signaturedoesnotmatch")
+    auth_markers = (
+        "unable to authenticate",
+        "unauthorized",
+        "(401)",
+        "invalidaccesskeyid",
+        "invalidclienttokenid",
+        "signaturedoesnotmatch",
+    )
     if any(marker in lowered for marker in auth_markers):
         return (
             "Error: the cloud provider rejected the request as unauthenticated.\n"
             "Check that the API token or key in your config file is correct and has not expired.\n"
             f"Details: {detail}"
         )
-    if "(403)" in lowered or "forbidden" in lowered:
+    if "(403)" in lowered or "forbidden" in lowered or "(accessdenied)" in lowered:
         return (
             "Error: the cloud provider refused the request.\n"
             "Check that your API token or key has the access 'bucket' needs (see the README), then run 'bucket check'.\n"

@@ -16,7 +16,7 @@ dependencies = [
     "click==8.1.7",
     "ruamel.yaml>=0.17.32",
     "requests>=2.32.4",
-    "boto3>=1.36.0",
+    "boto3>=1.39.0",
 ]
 
 [project.scripts]

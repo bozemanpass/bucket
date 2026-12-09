@@ -17,7 +17,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        provider: [digital-ocean, cloudflare, backblaze]
+        provider: [digital-ocean, cloudflare, backblaze, aws]
     environment: e2e
     permissions:
       contents: read
@@ -39,11 +39,14 @@ jobs:
           E2E_CF_TOKEN: ${{ secrets.E2E_CF_TOKEN }}
           E2E_B2_KEY_ID: ${{ secrets.E2E_B2_KEY_ID }}
           E2E_B2_KEY: ${{ secrets.E2E_B2_KEY }}
+          E2E_AWS_KEY_ID: ${{ secrets.E2E_AWS_KEY_ID }}
+          E2E_AWS_KEY: ${{ secrets.E2E_AWS_KEY }}
         run: |
           case "$PROVIDER" in
             digital-ocean) names="E2E_DO_TOKEN" ;;
             cloudflare) names="E2E_CF_TOKEN" ;;
             backblaze) names="E2E_B2_KEY_ID E2E_B2_KEY" ;;
+            aws) names="E2E_AWS_KEY_ID E2E_AWS_KEY" ;;
             *) echo "::error::No secrets listed for provider $PROVIDER."; exit 1 ;;
           esac
           for name in $names; do
@@ -59,7 +62,9 @@ jobs:
           E2E_CF_TOKEN: ${{ secrets.E2E_CF_TOKEN }}
           E2E_B2_KEY_ID: ${{ secrets.E2E_B2_KEY_ID }}
           E2E_B2_KEY: ${{ secrets.E2E_B2_KEY }}
+          E2E_AWS_KEY_ID: ${{ secrets.E2E_AWS_KEY_ID }}
+          E2E_AWS_KEY: ${{ secrets.E2E_AWS_KEY }}
           # Each provider gets only its own region variable (E2E_REGION for DigitalOcean, as before); unset means the default.
-          # Backblaze has none: an account has only one region.
+          # Backblaze has none: an account has only one region. AWS always uses the default.
           E2E_REGION: ${{ matrix.provider == 'cloudflare' && vars.E2E_CF_REGION || matrix.provider == 'digital-ocean' && vars.E2E_REGION || '' }}
         run: uv run pytest tests/test_e2e.py -v -m e2e

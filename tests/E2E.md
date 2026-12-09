@@ -6,6 +6,7 @@ These tests check that `bucket` can create and manage real buckets and access ke
 E2E_DO_TOKEN=dop_v1_... uv run pytest tests/test_e2e.py -v -m e2e
 E2E_PROVIDER=cloudflare E2E_CF_TOKEN=cfat_... uv run pytest tests/test_e2e.py -v -m e2e
 E2E_PROVIDER=backblaze E2E_B2_KEY_ID=... E2E_B2_KEY=... uv run pytest tests/test_e2e.py -v -m e2e
+E2E_PROVIDER=aws E2E_AWS_KEY_ID=... E2E_AWS_KEY=... uv run pytest tests/test_e2e.py -v -m e2e
 ```
 
 or `make test-e2e`, with the same variables set. One run tests one provider; CI runs one job per provider.
@@ -22,7 +23,7 @@ The tests create two buckets named `bucket-cli-e2e-<random>` (one with an access
 
 At the end they check that no keys were left behind. Cleanup also runs if a test fails part way. Other buckets and keys in the account are only read, never changed.
 
-Spaces is billed as a monthly subscription that starts with the account's first bucket. If the test account has no other buckets, running the tests starts that subscription. R2 and B2 are billed by use, and the tests stay well within their free allowances.
+Spaces is billed as a monthly subscription that starts with the account's first bucket. If the test account has no other buckets, running the tests starts that subscription. R2 and B2 are billed by use, and the tests stay well within their free allowances. S3 is billed by use too, and a run costs a tiny fraction of a cent.
 
 ## Prerequisites (DigitalOcean)
 
@@ -57,15 +58,21 @@ A Backblaze account with B2 enabled, and an application key made in the web cons
 
 As with the others, a key that can create keys can get any access to the account, so consider a Backblaze account that holds nothing but the test buckets.
 
+## Prerequisites (AWS)
+
+An AWS account, and the access key made by the script that `bucket init --provider aws` prints (see [Quick start on AWS](../README.md#quick-start-on-aws)). That key can't do anything outside S3, but it controls all the S3 data in the account, so consider an AWS account that holds nothing but the test buckets.
+
 ## Environment Variables
 
 | Variable | Required | Description |
 |---|---|---|
-| `E2E_PROVIDER` | No | `digital-ocean` (default), `cloudflare` or `backblaze` |
+| `E2E_PROVIDER` | No | `digital-ocean` (default), `cloudflare`, `backblaze` or `aws` |
 | `E2E_DO_TOKEN` | For DigitalOcean | DigitalOcean API token (`BUCKET_DO_TOKEN` is accepted as a fallback) |
 | `E2E_CF_TOKEN` | For Cloudflare | Cloudflare account API token (`BUCKET_CF_TOKEN` is accepted as a fallback) |
 | `E2E_B2_KEY_ID` | For Backblaze | The application key's keyID (`BUCKET_B2_KEY_ID` is accepted as a fallback) |
 | `E2E_B2_KEY` | For Backblaze | The applicationKey (`BUCKET_B2_KEY` is accepted as a fallback) |
-| `E2E_REGION` | No | Region for the test buckets (default: `nyc3` on DigitalOcean, `enam` on Cloudflare, the account's only region on Backblaze) |
+| `E2E_AWS_KEY_ID` | For AWS | The access key ID (`BUCKET_AWS_KEY_ID` is accepted as a fallback) |
+| `E2E_AWS_KEY` | For AWS | The secret access key (`BUCKET_AWS_KEY` is accepted as a fallback) |
+| `E2E_REGION` | No | Region for the test buckets (default: `nyc3` on DigitalOcean, `enam` on Cloudflare, `us-west-2` on AWS, the account's only region on Backblaze) |
 
-In CI, the credentials are the `E2E_DO_TOKEN`, `E2E_CF_TOKEN`, `E2E_B2_KEY_ID` and `E2E_B2_KEY` secrets of the `e2e` environment. The `E2E_REGION` variable sets the DigitalOcean job's region and `E2E_CF_REGION` the Cloudflare job's. The tests skip themselves when their credentials aren't set, but a CI job whose secrets are missing fails.
+In CI, the credentials are the `E2E_DO_TOKEN`, `E2E_CF_TOKEN`, `E2E_B2_KEY_ID`, `E2E_B2_KEY`, `E2E_AWS_KEY_ID` and `E2E_AWS_KEY` secrets of the `e2e` environment. The `E2E_REGION` variable sets the DigitalOcean job's region and `E2E_CF_REGION` the Cloudflare job's. The tests skip themselves when their credentials aren't set, but a CI job whose secrets are missing fails.

@@ -7,6 +7,7 @@ from bucket.di import d
 from bucket.log import fatal_error, info
 from bucket.provider import ProviderError
 from bucket.providers import KNOWN_PROVIDERS, create_provider
+from bucket.providers.aws import SETUP_SCRIPT as AWS_SETUP_SCRIPT
 
 # What a first-time user needs to be told to get an API token, per provider.
 _TOKEN_HELP = {
@@ -38,21 +39,36 @@ _TOKEN_HELP = {
         "     Leave the other settings blank\n"
         "  4. Create New Key, and copy the keyID and the applicationKey: Backblaze shows the applicationKey only once\n"
     ),
+    "aws": (
+        "bucket needs an AWS access key, which has two parts. To create one:\n"
+        "  1. Log in at https://console.aws.amazon.com\n"
+        "  2. Open CloudShell, a command line in the browser: choose its icon (>_) in the bar at the top of the page\n"
+        "  3. Copy the whole script below, from '(' to ')', paste it into CloudShell, and agree to the paste\n"
+        "  4. Press Enter if it doesn't start by itself, and copy the two parts of the key: AWS shows the secret only once\n"
+        "If CloudShell says your account is still being verified, which can take two days for a new account, the README\n"
+        "explains how to do without it.\n"
+        "The script makes a user named bucket-admin, whose key can manage S3 buckets and the keys for them, but nothing\n"
+        "else in your AWS account.\n"
+        f"\n{AWS_SETUP_SCRIPT}"
+    ),
 }
 # The config key for the provider's secret, and what to call it when asking for it.
 _TOKEN_KEY = {
     "digital-ocean": ("access-token", "API token"),
     "cloudflare": ("api-token", "API token"),
     "backblaze": ("application-key", "applicationKey"),
+    "aws": ("secret-access-key", "Secret access key"),
 }
 # The same, for providers whose secret comes with an ID.
-_KEY_ID_KEY = {"backblaze": ("key-id", "keyID")}
+_KEY_ID_KEY = {"backblaze": ("key-id", "keyID"), "aws": ("access-key-id", "Access key ID")}
 
 
 @click.command(help="Create the config file, for first-time setup")
 @click.option("--provider", type=click.Choice(KNOWN_PROVIDERS), help="Cloud provider (asked for if not given)")
-@click.option("--access-token", metavar="<TOKEN>", help="API token, or Backblaze applicationKey (asked for if not given)")
-@click.option("--key-id", metavar="<ID>", help="Backblaze keyID (asked for if not given)")
+@click.option(
+    "--access-token", metavar="<TOKEN>", help="API token, or the secret part of a Backblaze or AWS key (asked for if not given)"
+)
+@click.option("--key-id", metavar="<ID>", help="ID of the Backblaze or AWS key (asked for if not given)")
 @click.option("--region", "-r", metavar="<REGION>", help="Default region for new buckets (asked for if not given)")
 @click.option("--force", is_flag=True, default=False, help="Overwrite an existing config file")
 @click.option("--no-verify", is_flag=True, default=False, help="Don't check the token with the provider before saving it")
@@ -97,8 +113,9 @@ def command(context, provider, access_token, key_id, region, force, no_verify):
         descriptions = storage.region_descriptions()
         if descriptions:
             info("Regions:")
+            width = max(len(r) for r in regions)
             for r in regions:
-                info(f"  {r:<6}  {descriptions.get(r, '')}")
+                info(f"  {r:<{width}}  {descriptions.get(r, '')}")
         region = click.prompt(
             "Default region for new buckets (pick one near where the bucket will be used)",
             type=click.Choice(regions),
