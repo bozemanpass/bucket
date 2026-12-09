@@ -300,3 +300,10 @@ class TestInit:
 def test_version_needs_no_config(tmp_path):
     result = CliRunner(mix_stderr=False).invoke(main, ["--config-file", str(tmp_path / "missing.yml"), "version"])
     assert result.exit_code == 0
+
+
+def test_unauthenticated_error_keeps_details():
+    from bucket.main import _friendly_provider_error
+
+    message = _friendly_provider_error(Exception("An error occurred (InvalidAccessKeyId) when calling the CreateBucket operation"))
+    assert "unauthenticated" in message and "InvalidAccessKeyId" in message and "CreateBucket" in message
