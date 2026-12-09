@@ -25,6 +25,7 @@ from bucket.provider import (
     BucketExistsError,
     BucketNotEmptyError,
     BucketUsage,
+    CorsRule,
     Grant,
     ProviderError,
     StorageProvider,
@@ -279,6 +280,42 @@ class DigitalOceanProvider(StorageProvider):
                 objects += 1
                 size += obj.get("Size") or 0
         return BucketUsage(objects=objects, size_bytes=size)
+
+    def get_cors(self, bucket: Bucket) -> list:
+        from botocore.exceptions import ClientError
+
+        try:
+            result = self._s3(bucket.region).get_bucket_cors(Bucket=bucket.name)
+        except ClientError as e:
+            if e.response.get("Error", {}).get("Code") == "NoSuchCORSConfiguration":
+                return []
+            raise
+        return [
+            CorsRule(
+                origins=r.get("AllowedOrigins") or [],
+                methods=r.get("AllowedMethods") or [],
+                headers=r.get("AllowedHeaders") or [],
+                expose_headers=r.get("ExposeHeaders") or [],
+                max_age=r.get("MaxAgeSeconds"),
+            )
+            for r in result.get("CORSRules") or []
+        ]
+
+    def set_cors(self, bucket: Bucket, rules: list):
+        s3_rules = []
+        for rule in rules:
+            s3_rule = {"AllowedOrigins": list(rule.origins), "AllowedMethods": list(rule.methods)}
+            if rule.headers:
+                s3_rule["AllowedHeaders"] = list(rule.headers)
+            if rule.expose_headers:
+                s3_rule["ExposeHeaders"] = list(rule.expose_headers)
+            if rule.max_age is not None:
+                s3_rule["MaxAgeSeconds"] = rule.max_age
+            s3_rules.append(s3_rule)
+        self._s3(bucket.region).put_bucket_cors(Bucket=bucket.name, CORSConfiguration={"CORSRules": s3_rules})
+
+    def delete_cors(self, bucket: Bucket):
+        self._s3(bucket.region).delete_bucket_cors(Bucket=bucket.name)
 
     def _is_empty(self, bucket: Bucket) -> bool:
         result = self._s3(bucket.region).list_objects_v2(Bucket=bucket.name, MaxKeys=1)

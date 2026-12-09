@@ -19,6 +19,7 @@ class FakeProvider(StorageProvider):
         self.objects = {}
         self.keys = {}
         self.owned = set()
+        self.cors = {}
         self.closed = False
         self._ids = itertools.count(1)
 
@@ -49,6 +50,16 @@ class FakeProvider(StorageProvider):
             raise BucketNotEmptyError("not empty")
         del self.buckets[bucket.name]
         del self.objects[bucket.name]
+        self.cors.pop(bucket.name, None)
+
+    def get_cors(self, bucket):
+        return list(self.cors.get(bucket.name, []))
+
+    def set_cors(self, bucket, rules):
+        self.cors[bucket.name] = list(rules)
+
+    def delete_cors(self, bucket):
+        self.cors.pop(bucket.name, None)
 
     def add_key(self, name, grants):
         n = next(self._ids)

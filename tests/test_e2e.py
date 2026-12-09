@@ -179,6 +179,21 @@ class TestBucketLifecycle:
         assert info["size_bytes"] == len(b"hello")
         assert sorted(k["access_key"] for k in info["keys"]) == sorted(c["access_key"] for c in self.creds.values())
 
+    def test_cors(self, config_file, names):
+        run_ok("set-cors", names["main"], "--allow-all", config_file=config_file)
+        (rule,) = json.loads(run_ok("info", names["main"], "-o", "json", config_file=config_file).stdout)["cors"]
+        assert rule["origins"] == ["*"] and rule["headers"] == ["*"]
+        assert sorted(rule["methods"]) == ["DELETE", "GET", "HEAD", "POST", "PUT"]
+        # A browser sends a preflight request before a cross-origin PUT; the bucket must allow it.
+        import requests
+
+        url = f"{self.creds['readwrite']['endpoint']}/{names['main']}/hello.txt"
+        headers = {"Origin": "https://example.com", "Access-Control-Request-Method": "PUT"}
+        response = requests.options(url, headers=headers, timeout=30)
+        assert response.ok and response.headers.get("Access-Control-Allow-Origin") in ("*", "https://example.com")
+        run_ok("remove-cors", names["main"], config_file=config_file)
+        assert json.loads(run_ok("info", names["main"], "-o", "json", config_file=config_file).stdout)["cors"] == []
+
     def test_revoke_key(self, config_file, names):
         access_key = self.creds["read"]["access_key"]
         run_ok("revoke-key", "--no-confirm", access_key, config_file=config_file)

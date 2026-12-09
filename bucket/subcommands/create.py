@@ -6,7 +6,7 @@ from bucket.di import d
 from bucket.log import fatal_error, info
 from bucket.provider import KEY_PERMISSIONS, PERMISSION_READWRITE, BucketExistsError
 from bucket.types import MainCmdCtx
-from bucket.util import bucket_to_json_obj, check_label, key_name, print_credentials
+from bucket.util import bucket_to_json_obj, check_label, cors_rules_from_options, key_name, print_credentials
 
 
 @click.command(help="Create a bucket, and an access key that can use only that bucket")
@@ -20,12 +20,16 @@ from bucket.util import bucket_to_json_obj, check_label, key_name, print_credent
 )
 @click.option("--key-label", metavar="<LABEL>", default="app", show_default=True, help="Label included in the access key's name")
 @click.option("--no-key", is_flag=True, default=False, help="Create only the bucket, without an access key")
+@click.option("--cors", "cors_name", metavar="<NAME>", help="Apply the named CORS configuration from the config file")
+@click.option(
+    "--cors-allow-all", is_flag=True, default=False, help="Allow browser requests from any origin, with any method and header"
+)
 @click.option(
     "--output", "-o", type=click.Choice(["text", "json", "env"]), default="text", help="Output format for the credentials"
 )
 @click.argument("name")
 @click.pass_context
-def command(context, region, permission, key_label, no_key, output, name):
+def command(context, region, permission, key_label, no_key, cors_name, cors_allow_all, output, name):
     command_context: MainCmdCtx = context.obj
     provider = command_context.provider
     output_format = output
@@ -35,6 +39,8 @@ def command(context, region, permission, key_label, no_key, output, name):
     if problem:
         fatal_error(f'Error: invalid bucket name "{name}". {problem}')
     check_label(key_label)
+    # Read the CORS configuration before creating anything, so a mistake in it stops the command early.
+    cors_rules = cors_rules_from_options(command_context.config, cors_name, cors_allow_all)
     if not provider.validate_region(region):
         fatal_error(f"Error: unknown region '{region}'. Available regions: {', '.join(provider.list_regions())}")
 
@@ -48,6 +54,8 @@ def command(context, region, permission, key_label, no_key, output, name):
 
     if d.opt.dry_run:
         info(f'Dry run: would create bucket "{name}" in {region}')
+        if cors_rules:
+            info(f'Dry run: would set {len(cors_rules)} CORS rule(s) on bucket "{name}"')
         if not no_key:
             info(f'Dry run: would create {permission} access key "{key_name(name, key_label)}"')
         return
@@ -64,6 +72,15 @@ def command(context, region, permission, key_label, no_key, output, name):
         raise
     if not d.opt.quiet:
         info(f'Created bucket "{name}" in {region}')
+    if cors_rules:
+        try:
+            provider.set_cors(bucket, cors_rules)
+        except Exception:
+            info(f'Error: bucket "{name}" was created, but its CORS configuration could not be set.')
+            info(f"To try again, run: bucket set-cors {name} {cors_name or '--allow-all'}")
+            raise
+        if not d.opt.quiet:
+            info(f'Set CORS configuration on bucket "{name}"')
 
     if no_key:
         if output_format == "json":

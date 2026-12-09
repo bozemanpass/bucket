@@ -84,12 +84,105 @@ class TestCreate:
         assert not provider.keys
 
 
+CORS_CONFIG = """
+cors:
+    web-app:
+        - origins: [https://app.example.com]
+          methods: [GET, PUT]
+          headers: "*"
+          max-age: 600
+        - origins: "*"
+"""
+
+
+@pytest.fixture
+def cors_config_file(config_file):
+    with open(config_file, "a") as f:
+        f.write(CORS_CONFIG)
+    return config_file
+
+
+class TestCors:
+    def test_create_with_named_cors(self, cors_config_file, provider):
+        assert run(cors_config_file, "create", "site", "--cors", "web-app").exit_code == 0
+        first, second = provider.cors["site"]
+        assert first.origins == ["https://app.example.com"] and first.methods == ["GET", "PUT"] and first.max_age == 600
+        assert second.origins == ["*"] and second.methods == ["GET", "HEAD"]
+
+    def test_create_allow_all(self, config_file, provider):
+        assert run(config_file, "create", "site", "--cors-allow-all").exit_code == 0
+        (rule,) = provider.cors["site"]
+        assert rule.origins == ["*"] and rule.headers == ["*"]
+        assert set(rule.methods) == {"GET", "PUT", "POST", "DELETE", "HEAD"}
+
+    def test_create_unknown_cors_name_creates_nothing(self, cors_config_file, provider):
+        result = run(cors_config_file, "create", "site", "--cors", "nope")
+        assert result.exit_code == 1
+        assert "web-app" in result.stderr
+        assert not provider.buckets and not provider.keys
+
+    def test_create_rejects_both_cors_options(self, cors_config_file, provider):
+        assert run(cors_config_file, "create", "site", "--cors", "web-app", "--cors-allow-all").exit_code == 1
+        assert not provider.buckets
+
+    def test_set_show_and_remove(self, cors_config_file, provider):
+        run(cors_config_file, "create", "site")
+        assert provider.cors == {}
+        assert "CORS:      none" in run(cors_config_file, "info", "site").stdout
+
+        assert run(cors_config_file, "set-cors", "site", "web-app").exit_code == 0
+        text = run(cors_config_file, "info", "site").stdout
+        assert "origins: https://app.example.com; methods: GET, PUT; headers: *; max-age: 600" in text
+        obj = json.loads(run(cors_config_file, "info", "site", "-o", "json").stdout)
+        assert obj["cors"][1] == {
+            "origins": ["*"],
+            "methods": ["GET", "HEAD"],
+            "headers": [],
+            "expose_headers": [],
+            "max_age": None,
+        }
+
+        assert run(cors_config_file, "set-cors", "site", "--allow-all").exit_code == 0
+        assert len(provider.cors["site"]) == 1
+
+        assert run(cors_config_file, "remove-cors", "site").exit_code == 0
+        assert json.loads(run(cors_config_file, "info", "site", "-o", "json").stdout)["cors"] == []
+
+    def test_set_cors_needs_a_configuration(self, config_file, provider):
+        run(config_file, "create", "site")
+        result = run(config_file, "set-cors", "site")
+        assert result.exit_code == 1
+        assert "--allow-all" in result.stderr
+
+    def test_foreign_bucket_needs_all(self, config_file, provider):
+        provider.create_bucket("theirs", "nyc3")
+        assert run(config_file, "set-cors", "theirs", "--allow-all").exit_code == 1
+        assert run(config_file, "remove-cors", "theirs").exit_code == 1
+        assert "theirs" not in provider.cors
+        assert run(config_file, "set-cors", "--all", "theirs", "--allow-all").exit_code == 0
+        assert "theirs" in provider.cors
+
+    def test_dry_run_changes_nothing(self, config_file, provider):
+        run(config_file, "create", "site")
+        result = run(config_file, "--dry-run", "set-cors", "site", "--allow-all")
+        assert result.exit_code == 0 and "origins: *" in result.stderr
+        assert provider.cors == {}
+
+
 class TestListAndInfo:
     def test_list_shows_only_tool_buckets_by_default(self, config_file, provider):
         run(config_file, "create", "mine")
         provider.create_bucket("theirs", "nyc3")
         assert run(config_file, "list", "-q").stdout.split() == ["mine"]
         assert sorted(run(config_file, "list", "-q", "--all").stdout.split()) == ["mine", "theirs"]
+
+    def test_list_explains_hidden_buckets_when_empty(self, config_file, provider):
+        provider.create_bucket("theirs", "nyc3")
+        result = run(config_file, "list")
+        assert result.exit_code == 0
+        assert result.stdout == ""
+        assert "1 other bucket(s)" in result.stderr and "--all" in result.stderr
+        assert run(config_file, "--quiet", "list").stderr == ""
 
     def test_info_json(self, config_file, provider):
         run(config_file, "create", "mine")

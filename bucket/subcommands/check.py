@@ -36,7 +36,9 @@ def command(context):
     # Listing buckets exercises the whole path: issuing a temporary key and using it over S3.
     try:
         buckets = provider.list_buckets()
-        report("Bucket access", True, f"{len(buckets)} bucket(s) in account")
+        owned = provider.owned_bucket_names()
+        created = sum(1 for b in buckets if b.name in owned)
+        report("Bucket access", True, f"{len(buckets)} bucket(s) in account, {created} created by bucket")
     except Exception as e:
         report("Bucket access", False, str(e))
 
