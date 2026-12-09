@@ -6,6 +6,7 @@ from bucket import constants
 from bucket.di import d
 from bucket.factory import yaml
 from bucket.log import debug, fatal_error
+from bucket.provider import CORS_METHODS, CorsRule
 from bucket.providers import KNOWN_PROVIDERS
 from bucket.types import Config
 
@@ -80,7 +81,63 @@ def get(config_file_name: str) -> Config:
         provider_name=provider_name,
         provider_config=provider_config,
         region=str(require_key(provider_config, "region", provider_name)),
+        cors=config.get("cors"),
     )
+
+
+def _get_string_list(rule, key, section_name, required=False) -> list:
+    """A rule value that may be one string or a list of strings."""
+    value = rule.get(key)
+    if value is None or value == []:
+        if required:
+            fatal_error(f"Required key '{key}' not found in '{section_name}' section of config file")
+        return []
+    if isinstance(value, str):
+        value = [value]
+    if not isinstance(value, list) or not all(isinstance(v, str) and v for v in value):
+        fatal_error(f"Config key '{key}' in '{section_name}' must be a string or a list of strings")
+    return [str(v) for v in value]
+
+
+def _get_cors_rule(rule, section_name) -> CorsRule:
+    if not isinstance(rule, dict):
+        fatal_error(f"CORS rule '{section_name}' must be a mapping")
+    unknown = sorted(set(rule) - {"origins", "methods", "headers", "expose-headers", "max-age"})
+    if unknown:
+        fatal_error(f"Unknown key(s) in CORS rule '{section_name}': {', '.join(unknown)}")
+    methods = [m.upper() for m in _get_string_list(rule, "methods", section_name)] or ["GET", "HEAD"]
+    bad = [m for m in methods if m not in CORS_METHODS]
+    if bad:
+        fatal_error(f"CORS rule '{section_name}' has invalid method(s) {', '.join(bad)}: use {', '.join(CORS_METHODS)}")
+    max_age = rule.get("max-age")
+    if max_age is not None and (isinstance(max_age, bool) or not isinstance(max_age, int) or max_age < 0):
+        fatal_error(f"Config key 'max-age' in '{section_name}' must be a whole number of seconds")
+    return CorsRule(
+        origins=_get_string_list(rule, "origins", section_name, required=True),
+        methods=methods,
+        headers=_get_string_list(rule, "headers", section_name),
+        expose_headers=_get_string_list(rule, "expose-headers", section_name),
+        max_age=max_age,
+    )
+
+
+def get_cors_rules(cfg: Config, name: str) -> list:
+    """The CorsRule objects for a named entry in the config file's 'cors' section. An entry
+    is one rule (a mapping), or a list of rules."""
+    configs = cfg.cors
+    if not configs:
+        fatal_error(f"CORS configuration '{name}' not found: the config file has no 'cors' section")
+    if not isinstance(configs, dict):
+        fatal_error("The 'cors' section of the config file must be a mapping of names to CORS configurations")
+    if name not in configs:
+        fatal_error(f"CORS configuration '{name}' not found in config file. Available: {', '.join(configs.keys())}")
+    entry = configs[name]
+    section_name = f"cors.{name}"
+    if isinstance(entry, list):
+        if not entry:
+            fatal_error(f"CORS configuration '{section_name}' has no rules")
+        return [_get_cors_rule(rule, f"{section_name}[{i}]") for i, rule in enumerate(entry)]
+    return [_get_cors_rule(entry, section_name)]
 
 
 def write_new(config_file_name: str, provider_name: str, provider_config: dict) -> str:

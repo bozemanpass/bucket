@@ -14,6 +14,7 @@ The tests create two buckets named `bucket-cli-e2e-<random>` (one with an access
 - write and read an object with the issued key
 - check that the issued key can't reach the other bucket or delete its own
 - check that a read-only key can read but not write
+- set an allow-all CORS configuration, check that a browser-style preflight request is accepted, and remove it
 - revoke a key and destroy both buckets
 
 At the end they check that no keys were left behind. Cleanup also runs if a test fails part way. Other buckets and keys in the account are only read, never changed.

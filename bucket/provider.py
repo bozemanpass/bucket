@@ -10,6 +10,9 @@ PERMISSION_READ = "read"
 PERMISSION_READWRITE = "readwrite"
 KEY_PERMISSIONS = (PERMISSION_READWRITE, PERMISSION_READ)
 
+# HTTP methods a CORS rule can allow: the ones the S3 API accepts.
+CORS_METHODS = ("GET", "PUT", "POST", "DELETE", "HEAD")
+
 
 class ProviderError(Exception):
     """A request to the provider's API failed."""
@@ -64,6 +67,23 @@ class AccessKey:
 
 
 @dataclass
+class CorsRule:
+    """One rule of a bucket's CORS configuration: which web pages (origins) may make which
+    requests to the bucket from a browser."""
+
+    origins: list
+    methods: list
+    headers: list = field(default_factory=list)
+    expose_headers: list = field(default_factory=list)
+    max_age: int = None
+
+
+# The rule set by --cors-allow-all: any page may make any request with any headers. ETag is
+# exposed because browser upload libraries need it to complete multipart uploads.
+ALLOW_ALL_CORS_RULES = [CorsRule(origins=["*"], methods=list(CORS_METHODS), headers=["*"], expose_headers=["ETag"])]
+
+
+@dataclass
 class BucketUsage:
     objects: int
     size_bytes: int
@@ -102,6 +122,18 @@ class StorageProvider(ABC):
     @abstractmethod
     def delete_bucket(self, bucket: Bucket, delete_contents=False):
         """Delete the bucket. Raises BucketNotEmptyError if it holds objects and delete_contents is False."""
+
+    @abstractmethod
+    def get_cors(self, bucket: Bucket) -> list:
+        """The bucket's CORS rules, as CorsRule objects; an empty list if it has none."""
+
+    @abstractmethod
+    def set_cors(self, bucket: Bucket, rules: list):
+        """Replace the bucket's CORS configuration with the given CorsRule objects."""
+
+    @abstractmethod
+    def delete_cors(self, bucket: Bucket):
+        """Remove the bucket's CORS configuration, if it has one."""
 
     @abstractmethod
     def create_key(self, name, bucket: Bucket, permission) -> AccessKey:

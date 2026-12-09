@@ -2,7 +2,8 @@ import json
 
 import click
 
-
+from bucket.di import d
+from bucket.log import info
 from bucket.types import MainCmdCtx
 from bucket.util import bucket_to_json_obj
 
@@ -22,7 +23,9 @@ def command(context, region, all, output, quiet):
     buckets = [(b, b.name in owned) for b in provider.list_buckets()]
     if region:
         buckets = [(b, m) for b, m in buckets if b.region == region]
+    hidden = 0
     if not all:
+        hidden = sum(1 for _, m in buckets if not m)
         buckets = [(b, m) for b, m in buckets if m]
 
     if output_format == "json":
@@ -34,3 +37,7 @@ def command(context, region, all, output, quiet):
         for b, managed in buckets:
             suffix = "" if managed else "  (not created by bucket)"
             click.echo(f"{b.name} ({b.region}): {provider.endpoint_url(b.region)}{suffix}")
+
+    # An empty list looks like a failure when the account does have buckets, so say why.
+    if hidden and not buckets and not d.opt.quiet:
+        info(f"No buckets created by bucket. {hidden} other bucket(s) in the account: use --all to list them.")

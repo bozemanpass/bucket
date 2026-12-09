@@ -3,7 +3,7 @@ import re
 
 from bucket.constants import KEY_NAME_PREFIX
 from bucket.log import fatal_error, output
-from bucket.provider import AccessKey, Bucket, StorageProvider
+from bucket.provider import ALLOW_ALL_CORS_RULES, AccessKey, Bucket, CorsRule, StorageProvider
 
 _label_pattern = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
 
@@ -15,6 +15,40 @@ def key_name(bucket_name: str, label: str) -> str:
 def check_label(label: str):
     if not _label_pattern.match(label):
         fatal_error("Error: key labels must be 1 to 32 lowercase letters, digits and hyphens, starting with a letter or digit")
+
+
+def cors_rules_from_options(config, cors_name, allow_all) -> list:
+    """The CORS rules chosen by a command's --cors <NAME> / --allow-all style options, or None for neither."""
+    from bucket.config import get_cors_rules
+
+    if cors_name and allow_all:
+        fatal_error("Error: give either a CORS configuration name or the allow-all option, not both")
+    if allow_all:
+        return ALLOW_ALL_CORS_RULES
+    if cors_name:
+        return get_cors_rules(config, cors_name)
+    return None
+
+
+def cors_rule_to_json_obj(rule: CorsRule) -> dict:
+    return {
+        "origins": rule.origins,
+        "methods": rule.methods,
+        "headers": rule.headers,
+        "expose_headers": rule.expose_headers,
+        "max_age": rule.max_age,
+    }
+
+
+def format_cors_rule(rule: CorsRule) -> str:
+    parts = [f"origins: {', '.join(rule.origins)}", f"methods: {', '.join(rule.methods)}"]
+    if rule.headers:
+        parts.append(f"headers: {', '.join(rule.headers)}")
+    if rule.expose_headers:
+        parts.append(f"expose-headers: {', '.join(rule.expose_headers)}")
+    if rule.max_age is not None:
+        parts.append(f"max-age: {rule.max_age}")
+    return "; ".join(parts)
 
 
 def find_bucket(provider: StorageProvider, name: str) -> Bucket:

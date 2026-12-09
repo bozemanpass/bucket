@@ -10,7 +10,20 @@ from bucket.di import d
 from bucket.log import fatal_error, output
 from bucket.provider import ProviderError
 from bucket.providers import create_provider
-from bucket.subcommands import check, create, create_key, destroy, info, init, list, list_keys, regions, revoke_key
+from bucket.subcommands import (
+    check,
+    create,
+    create_key,
+    destroy,
+    info,
+    init,
+    list,
+    list_keys,
+    regions,
+    remove_cors,
+    revoke_key,
+    set_cors,
+)
 from bucket.types import CliOptions, MainCmdCtx
 
 CLICK_CONTEXT_SETTINGS = dict(help_option_names=["-h", "--help"])
@@ -74,7 +87,9 @@ main.add_command(init.command, "init")
 main.add_command(list.command, "list")
 main.add_command(list_keys.command, "list-keys")
 main.add_command(regions.command, "regions")
+main.add_command(remove_cors.command, "remove-cors")
 main.add_command(revoke_key.command, "revoke-key")
+main.add_command(set_cors.command, "set-cors")
 
 
 def _friendly_provider_error(e) -> str:

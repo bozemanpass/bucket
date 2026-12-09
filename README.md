@@ -59,6 +59,8 @@ digital-ocean:
 
 If more than one provider section is present, add a `provider:` key to select one.
 
+The optional `cors:` section holds named CORS configurations (see [CORS](#cors)).
+
 Config values support environment variable substitution, as in `machine`: `${VAR}` substitutes the variable (and fails if it isn't set), `${VAR:-default}` falls back to a default. For example, `access-token: ${DO_API_TOKEN}` keeps the token out of the file.
 
 ### Global Options
@@ -79,11 +81,13 @@ Options:
 | `init` | Create the config file: asks for the API token and default region, and checks the token works |
 | `create <name>` | Create a bucket and an access key that can use only that bucket, and print the settings an application needs |
 | `list` | List buckets |
-| `info <name>` | Show a bucket's region, endpoint, size, object count and access keys |
+| `info <name>` | Show a bucket's region, endpoint, size, object count, CORS rules and access keys |
 | `destroy <name>...` | Destroy buckets and revoke their access keys |
 | `create-key <bucket>` | Issue another access key for a bucket, e.g. to replace a lost one or to give read-only access |
 | `list-keys [bucket]` | List access keys |
 | `revoke-key <access-key>...` | Revoke access keys |
+| `set-cors <bucket> [name]` | Set a bucket's CORS configuration, from the config file or with `--allow-all` |
+| `remove-cors <bucket>` | Remove a bucket's CORS configuration |
 | `regions` | List regions where buckets can be created |
 | `check` | Check the config file and API token |
 | `version` | Display version |
@@ -100,9 +104,45 @@ Providers show a key's secret only when the key is created. If it is lost, make 
 
 `destroy` asks you to type `YES` first (skip that with `--no-confirm`). It refuses to destroy a bucket that still holds data unless you pass `--force`, which deletes everything in the bucket. When the bucket is gone, the access keys that could use only that bucket are revoked.
 
+#### CORS
+
+A web page can only use a bucket directly from the browser, for example to upload files or fetch images with JavaScript, if the bucket's CORS (cross-origin resource sharing) configuration allows requests from that page's site. Buckets start with none.
+
+The quickest setting allows any site to make any request with any headers:
+```
+bucket create my-uploads --cors-allow-all
+bucket set-cors my-uploads --allow-all
+```
+This also exposes the `ETag` response header, which browser upload libraries need for multipart uploads. CORS doesn't grant access: requests still need a key or a presigned URL. It only decides which sites' pages the browser lets make those requests.
+
+For anything narrower, name a configuration in the config file's `cors:` section, and apply it with `--cors <name>` on `create`, or with `set-cors <bucket> <name>`:
+
+```yaml
+cors:
+    web-app:
+        origins: [https://app.example.com, https://staging.example.com]
+        methods: [GET, PUT, HEAD]
+        headers: "*"
+        max-age: 3600
+    public-read:
+        origins: "*"
+```
+
+An entry is one rule, as above, or a list of rules. Each rule has these keys:
+
+| Key | Required | Description |
+|-----|----------|-------------|
+| `origins` | Yes | Sites allowed to make requests, such as `https://app.example.com`, or `*` for any. A string or a list |
+| `methods` | No | HTTP methods allowed: any of `GET`, `PUT`, `POST`, `DELETE` and `HEAD` (default `GET` and `HEAD`) |
+| `headers` | No | Request headers the browser may send, or `*` for any |
+| `expose-headers` | No | Response headers the page's JavaScript may read, such as `ETag` |
+| `max-age` | No | Seconds the browser may cache the answer to a preflight request |
+
+`set-cors` replaces whatever configuration the bucket had, and `remove-cors` removes it. `info` shows the current rules. Like `destroy`, they refuse buckets not created by `bucket` unless you pass `--all`.
+
 ### What counts as created by this tool
 
-`bucket` keeps track of the buckets and keys it created, and by default `list`, `list-keys`, `destroy` and `revoke-key` only deal with those. Pass `--all` to include everything else in the account.
+`bucket` keeps track of the buckets and keys it created, and by default `list`, `list-keys`, `destroy`, `revoke-key`, `set-cors` and `remove-cors` only deal with those. Pass `--all` to include everything else in the account.
 
 Every key `bucket` issues is named `bucket-cli-<bucket>-<label>`, where the label is `app` unless you choose another with `--key-label`. Spaces has no bucket tags (it rejects tagging requests as not implemented), so to record that it created a bucket, `bucket` also makes a key named `bucket-cli-owner-<bucket>`. That key has no permissions at all, so DigitalOcean refuses every request made with it, and its secret is never kept: it is only a marker, and `destroy` removes it along with the bucket. You'll see these keys in the DigitalOcean control panel; leave them alone, or `bucket` will stop recognizing the bucket as its own.
 
