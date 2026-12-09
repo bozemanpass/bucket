@@ -17,6 +17,12 @@ def check_label(label: str):
         fatal_error("Error: key labels must be 1 to 32 lowercase letters, digits and hyphens, starting with a letter or digit")
 
 
+def check_key_name(provider: StorageProvider, name: str):
+    problem = provider.validate_key_name(name)
+    if problem:
+        fatal_error(f"Error: {problem}")
+
+
 def cors_rules_from_options(config, cors_name, allow_all) -> list:
     """The CORS rules chosen by a command's --cors <NAME> / --allow-all style options, or None for neither."""
     from bucket.config import get_cors_rules

@@ -77,6 +77,13 @@ class TestCreate:
         assert result.exit_code == 0
         assert not provider.buckets and not provider.keys
 
+    def test_unacceptable_key_name_creates_nothing(self, config_file, provider):
+        provider.validate_key_name = lambda name: "too long"
+        result = run(config_file, "create", "my-backups")
+        assert result.exit_code == 1 and "too long" in result.stderr
+        assert not provider.buckets
+        assert run(config_file, "create", "my-backups", "--no-key").exit_code == 0
+
     def test_no_key(self, config_file, provider):
         result = run(config_file, "create", "my-backups", "--no-key")
         assert result.exit_code == 0
@@ -288,6 +295,27 @@ class TestInit:
         assert result.exit_code == 0, result.output
         text = path.read_text()
         assert "cloudflare:" in text and "api-token: cfat_secret" in text and "account-id: acct123" in text
+
+    def test_backblaze_asks_for_both_parts_of_the_key_but_not_the_region(self, tmp_path, monkeypatch):
+        class OneRegionProvider(FakeProvider):
+            def list_regions(self):
+                return ["us-west-004"]
+
+        monkeypatch.setattr("bucket.subcommands.init.create_provider", lambda name, cfg: OneRegionProvider())
+        path = tmp_path / "config.yml"
+        result = CliRunner(mix_stderr=False).invoke(
+            main, ["--config-file", str(path), "init", "--provider", "backblaze"], input="id123\nsecret456\n"
+        )
+        assert result.exit_code == 0, result.output
+        assert path.read_text() == "backblaze:\n  key-id: id123\n  application-key: secret456\n  region: us-west-004\n"
+
+    def test_key_id_only_for_backblaze(self, tmp_path):
+        path = tmp_path / "config.yml"
+        result = CliRunner(mix_stderr=False).invoke(
+            main, ["--config-file", str(path), "init", "--provider", "cloudflare", "--key-id", "x", "--access-token", "y"]
+        )
+        assert result.exit_code == 1 and "--key-id" in result.stderr
+        assert not path.exists()
 
     def test_refuses_to_overwrite(self, config_file):
         result = CliRunner(mix_stderr=False).invoke(

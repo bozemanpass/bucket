@@ -48,7 +48,8 @@ class S3BucketOps:
         try:
             result = self._s3(bucket.region).get_bucket_cors(Bucket=bucket.name)
         except ClientError as e:
-            if e.response.get("Error", {}).get("Code") == "NoSuchCORSConfiguration":
+            # Backblaze spells this NoSuchCorsConfiguration.
+            if str(e.response.get("Error", {}).get("Code")).lower() == "nosuchcorsconfiguration":
                 return []
             raise
         return [
@@ -108,8 +109,19 @@ class S3BucketOps:
                 s3.delete_objects(Bucket=bucket.name, Delete={"Objects": batch, "Quiet": True})
 
     def delete_bucket(self, bucket: Bucket, delete_contents=False):
+        from botocore.exceptions import ClientError
+
         if delete_contents:
             self._delete_contents(bucket)
         elif not self._is_empty(bucket):
-            raise BucketNotEmptyError(f'Bucket "{bucket.name}" is not empty')
-        self._s3(bucket.region).delete_bucket(Bucket=bucket.name)
+            raise BucketNotEmptyError(f'bucket "{bucket.name}" is not empty')
+        try:
+            self._s3(bucket.region).delete_bucket(Bucket=bucket.name)
+        except ClientError as e:
+            if delete_contents or e.response.get("Error", {}).get("Code") != "BucketNotEmpty":
+                raise
+            # Listing objects doesn't show everything that keeps a bucket from being deleted.
+            raise BucketNotEmptyError(
+                f'bucket "{bucket.name}" is not empty: it has no current files, but still holds old versions of deleted'
+                " or replaced files, or unfinished uploads"
+            ) from e

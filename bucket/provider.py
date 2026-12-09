@@ -171,6 +171,10 @@ class StorageProvider(ABC):
             )
         return None
 
+    def validate_key_name(self, name) -> str:
+        """An explanation of why the provider won't accept the access key name, or None if it's valid."""
+        return None
+
     def validate_region(self, region) -> bool:
         return region in self.list_regions()
 

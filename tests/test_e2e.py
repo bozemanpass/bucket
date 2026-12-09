@@ -6,10 +6,13 @@ suite. They must be invoked explicitly:
     uv run pytest tests/test_e2e.py -v -m e2e
 
 Environment variables:
-    E2E_PROVIDER    - digital-ocean (the default) or cloudflare
+    E2E_PROVIDER    - digital-ocean (the default), cloudflare or backblaze
     E2E_DO_TOKEN    - DigitalOcean API token (BUCKET_DO_TOKEN is also accepted)
     E2E_CF_TOKEN    - Cloudflare account API token (BUCKET_CF_TOKEN is also accepted)
-    E2E_REGION      - Region for the test buckets (default: nyc3 on DigitalOcean, enam on Cloudflare)
+    E2E_B2_KEY_ID   - Backblaze application key's keyID (BUCKET_B2_KEY_ID is also accepted)
+    E2E_B2_KEY      - Backblaze applicationKey (BUCKET_B2_KEY is also accepted)
+    E2E_REGION      - Region for the test buckets (default: nyc3 on DigitalOcean, enam on Cloudflare;
+                      on Backblaze, the account's only region)
 
 The tests create two buckets named bucket-cli-e2e-<random>, check that the keys
 `bucket` issues work and are limited to their bucket, and destroy everything they
@@ -17,6 +20,7 @@ made. Other buckets and keys in the account are only read, never changed.
 See tests/E2E.md.
 """
 
+import functools
 import json
 import os
 import subprocess
@@ -27,22 +31,35 @@ import pytest
 
 from bucket.constants import OWNER_KEY_NAME_PREFIX
 
-# Per provider: the config key for the token, the variables it may come from, and the default region.
+# Per provider: the config keys for its credentials with the variables each may come from, and the
+# default region (None to ask the provider).
 PROVIDERS = {
-    "digital-ocean": ("access-token", ("E2E_DO_TOKEN", "BUCKET_DO_TOKEN"), "nyc3"),
-    "cloudflare": ("api-token", ("E2E_CF_TOKEN", "BUCKET_CF_TOKEN"), "enam"),
+    "digital-ocean": ({"access-token": ("E2E_DO_TOKEN", "BUCKET_DO_TOKEN")}, "nyc3"),
+    "cloudflare": ({"api-token": ("E2E_CF_TOKEN", "BUCKET_CF_TOKEN")}, "enam"),
+    "backblaze": ({"key-id": ("E2E_B2_KEY_ID", "BUCKET_B2_KEY_ID"), "application-key": ("E2E_B2_KEY", "BUCKET_B2_KEY")}, None),
 }
 # `or` rather than get() defaults: a workflow input left blank arrives as "".
 E2E_PROVIDER = os.environ.get("E2E_PROVIDER") or "digital-ocean"
-TOKEN_KEY, TOKEN_VARS, DEFAULT_REGION = PROVIDERS[E2E_PROVIDER]
-TOKEN_VAR = next((v for v in TOKEN_VARS if os.environ.get(v)), None)
-E2E_REGION = os.environ.get("E2E_REGION") or DEFAULT_REGION
-PROVIDER_CONFIG = {TOKEN_KEY: os.environ.get(TOKEN_VAR or "", ""), "region": E2E_REGION}
+CREDENTIALS, DEFAULT_REGION = PROVIDERS[E2E_PROVIDER]
+# The variable each credential comes from, or None if it isn't set.
+CREDENTIAL_VARS = {key: next((v for v in names if os.environ.get(v)), None) for key, names in CREDENTIALS.items()}
+MISSING = [CREDENTIALS[key][0] for key, var in CREDENTIAL_VARS.items() if not var]
 
 pytestmark = [
     pytest.mark.e2e,
-    pytest.mark.skipif(not TOKEN_VAR, reason=f"{TOKEN_VARS[0]} is not set"),
+    pytest.mark.skipif(bool(MISSING), reason=f"{', '.join(MISSING)} not set"),
 ]
+
+
+def make_provider():
+    from bucket.providers import create_provider
+
+    return create_provider(E2E_PROVIDER, {key: os.environ[var] for key, var in CREDENTIAL_VARS.items()})
+
+
+@functools.lru_cache
+def e2e_region():
+    return os.environ.get("E2E_REGION") or DEFAULT_REGION or make_provider().list_regions()[0]
 
 
 def run_bucket(*args, config_file):
@@ -82,6 +99,21 @@ def error_code(fn):
     return None
 
 
+def assert_write_refused(creds, bucket):
+    """Check that a key can't write to a bucket. Backblaze can drop the connection rather than answer
+    AccessDenied when it refuses an upload, so a dropped connection counts there too."""
+    from botocore.exceptions import ClientError, ConnectionClosedError
+
+    try:
+        s3_client(creds).put_object(Bucket=bucket, Key="refused.txt", Body=b"x")
+    except ClientError as e:
+        assert e.response["Error"]["Code"] == "AccessDenied"
+    except ConnectionClosedError:
+        assert E2E_PROVIDER == "backblaze"
+    else:
+        pytest.fail(f"the key could write to {bucket}")
+
+
 def is_test_key(key, names):
     """Keys for the test buckets: issued for them, or marking them as created by the tool."""
     return any(b in names.values() for b in key.buckets()) or key.name in {OWNER_KEY_NAME_PREFIX + n for n in names.values()}
@@ -89,22 +121,19 @@ def is_test_key(key, names):
 
 def account_keys():
     """Every key in the account, read directly so temporary keys are included."""
-    from bucket.providers import create_provider
-
-    return create_provider(E2E_PROVIDER, PROVIDER_CONFIG).list_keys()
+    return make_provider().list_keys()
 
 
 def signing_region():
-    from bucket.providers import create_provider
-
-    return create_provider(E2E_PROVIDER, PROVIDER_CONFIG).signing_region(E2E_REGION)
+    return make_provider().signing_region(e2e_region())
 
 
 @pytest.fixture(scope="module")
 def config_file(tmp_path_factory):
     path = tmp_path_factory.mktemp("e2e") / "config.yml"
-    # The token is referenced, not written into the file.
-    path.write_text(f"{E2E_PROVIDER}:\n    {TOKEN_KEY}: ${{{TOKEN_VAR}}}\n    region: {E2E_REGION}\n")
+    # The credentials are referenced, not written into the file.
+    lines = [f"{E2E_PROVIDER}:", *(f"    {key}: ${{{var}}}" for key, var in CREDENTIAL_VARS.items()), f"    region: {e2e_region()}"]
+    path.write_text("\n".join(lines) + "\n")
     return path
 
 
@@ -153,7 +182,7 @@ class TestBucketLifecycle:
         for name in names.values():
             mine = [b for b in listed if b["name"] == name]
             assert len(mine) == 1
-            assert mine[0]["region"] == E2E_REGION
+            assert mine[0]["region"] == e2e_region()
             assert mine[0]["managed"] is True
 
     def test_create_existing_bucket_fails(self, config_file, names):
@@ -171,7 +200,7 @@ class TestBucketLifecycle:
     def test_readwrite_key_is_limited_to_its_bucket(self, names):
         s3 = s3_client(self.creds["readwrite"])
         assert error_code(lambda: s3.list_objects_v2(Bucket=names["other"])) == "AccessDenied"
-        assert error_code(lambda: s3.put_object(Bucket=names["other"], Key="x", Body=b"x")) == "AccessDenied"
+        assert_write_refused(self.creds["readwrite"], names["other"])
         assert error_code(lambda: s3.delete_bucket(Bucket=names["main"])) == "AccessDenied"
 
     def test_create_read_key(self, config_file, names):
@@ -185,7 +214,13 @@ class TestBucketLifecycle:
     def test_read_key_can_read_but_not_write(self, names):
         s3 = s3_client(self.creds["read"])
         assert s3.get_object(Bucket=names["main"], Key="hello.txt")["Body"].read() == b"hello"
-        assert error_code(lambda: s3.put_object(Bucket=names["main"], Key="nope.txt", Body=b"x")) == "AccessDenied"
+        # R2 answers Unauthorized here, though it answers AccessDenied to a refused upload.
+        refused = error_code(lambda: s3.delete_object(Bucket=names["main"], Key="hello.txt"))
+        assert refused in ("AccessDenied", "Unauthorized")
+        assert_write_refused(self.creds["read"], names["main"])
+        # The upload really was refused, however the provider said so.
+        listed = s3.list_objects_v2(Bucket=names["main"])["Contents"]
+        assert [o["Key"] for o in listed] == ["hello.txt"]
 
     def test_info(self, config_file, names):
         info = json.loads(run_ok("info", names["main"], "-o", "json", config_file=config_file).stdout)
@@ -226,11 +261,26 @@ class TestBucketLifecycle:
         assert result.returncode == 1
         assert "not empty" in result.stderr
 
+    @pytest.mark.skipif(E2E_PROVIDER != "backblaze", reason="only Backblaze buckets keep old versions")
+    def test_destroy_refused_while_old_versions_remain(self, config_file, names):
+        s3_client(self.creds["readwrite"]).delete_object(Bucket=names["main"], Key="hello.txt")
+        assert json.loads(run_ok("info", names["main"], "-o", "json", config_file=config_file).stdout)["objects"] == 0
+        result = run_bucket("destroy", "--no-confirm", names["main"], config_file=config_file)
+        assert result.returncode == 1
+        assert "old versions" in result.stderr and "--force" in result.stderr
+
     def test_destroy(self, config_file, names):
         run_ok("destroy", "--no-confirm", "--force", names["main"], config_file=config_file)
         run_ok("destroy", "--no-confirm", names["other"], config_file=config_file)
-        listed = run_ok("list", "-q", "--all", config_file=config_file).stdout.split()
-        assert names["main"] not in listed and names["other"] not in listed
+        # Spaces can go on listing a deleted bucket for a while, so allow it time to disappear.
+        deadline = time.monotonic() + 120
+        while True:
+            listed = run_ok("list", "-q", "--all", config_file=config_file).stdout.split()
+            remaining = [n for n in names.values() if n in listed]
+            if not remaining or time.monotonic() > deadline:
+                break
+            time.sleep(5)
+        assert remaining == []
 
     def test_nothing_left_behind(self, names):
         leftovers = [k.name for k in account_keys() if k.is_temporary() or is_test_key(k, names)]

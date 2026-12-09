@@ -100,13 +100,13 @@ def _friendly_provider_error(e) -> str:
     if any(marker in lowered for marker in auth_markers):
         return (
             "Error: the cloud provider rejected the request as unauthenticated.\n"
-            "Check that the API token in your config file is correct and has not expired.\n"
+            "Check that the API token or key in your config file is correct and has not expired.\n"
             f"Details: {detail}"
         )
     if "(403)" in lowered or "forbidden" in lowered:
         return (
             "Error: the cloud provider refused the request.\n"
-            "Check that your API token has the access 'bucket' needs (see the README), then run 'bucket check'.\n"
+            "Check that your API token or key has the access 'bucket' needs (see the README), then run 'bucket check'.\n"
             f"Details: {detail}"
         )
     return f"Error: {detail}"
