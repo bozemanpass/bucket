@@ -1,6 +1,6 @@
 from bucket.log import fatal_error
 
-KNOWN_PROVIDERS = ["digital-ocean", "cloudflare", "backblaze"]
+KNOWN_PROVIDERS = ["digital-ocean", "cloudflare", "backblaze", "aws"]
 
 
 def create_provider(provider_name, provider_config):
@@ -16,5 +16,9 @@ def create_provider(provider_name, provider_config):
         from bucket.providers.backblaze import BackblazeProvider
 
         return BackblazeProvider(provider_config)
+    elif provider_name == "aws":
+        from bucket.providers.aws import AwsProvider
+
+        return AwsProvider(provider_config)
     else:
         fatal_error(f"Unknown provider: '{provider_name}'. Known providers: {', '.join(KNOWN_PROVIDERS)}")

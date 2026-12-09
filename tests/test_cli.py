@@ -309,7 +309,17 @@ class TestInit:
         assert result.exit_code == 0, result.output
         assert path.read_text() == "backblaze:\n  key-id: id123\n  application-key: secret456\n  region: us-west-004\n"
 
-    def test_key_id_only_for_backblaze(self, tmp_path):
+    def test_aws_prints_the_setup_script_and_asks_for_both_parts_of_the_key(self, tmp_path, monkeypatch):
+        monkeypatch.setattr("bucket.subcommands.init.create_provider", lambda name, cfg: FakeProvider())
+        path = tmp_path / "config.yml"
+        result = CliRunner(mix_stderr=False).invoke(
+            main, ["--config-file", str(path), "init", "--provider", "aws", "--region", "nyc3"], input="AKIA1\nsecret456\n"
+        )
+        assert result.exit_code == 0, result.output
+        assert "aws iam create-access-key" in result.stderr
+        assert path.read_text() == "aws:\n  access-key-id: AKIA1\n  secret-access-key: secret456\n  region: nyc3\n"
+
+    def test_key_id_only_for_providers_that_use_one(self, tmp_path):
         path = tmp_path / "config.yml"
         result = CliRunner(mix_stderr=False).invoke(
             main, ["--config-file", str(path), "init", "--provider", "cloudflare", "--key-id", "x", "--access-token", "y"]
@@ -335,3 +345,10 @@ def test_unauthenticated_error_keeps_details():
 
     message = _friendly_provider_error(Exception("An error occurred (InvalidAccessKeyId) when calling the CreateBucket operation"))
     assert "unauthenticated" in message and "InvalidAccessKeyId" in message and "CreateBucket" in message
+
+
+def test_access_denied_error_suggests_checking_permissions():
+    from bucket.main import _friendly_provider_error
+
+    message = _friendly_provider_error(Exception("An error occurred (AccessDenied) when calling the ListUsers operation"))
+    assert "bucket check" in message and "ListUsers" in message

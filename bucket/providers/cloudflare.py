@@ -9,14 +9,13 @@ with that, and needs no temporary key.
 """
 
 import hashlib
-import time
 
 import requests
 
 from bucket.config import require_key
 from bucket.constants import OWNER_KEY_NAME_PREFIX
 from bucket.di import d
-from bucket.log import Spinner, debug, info
+from bucket.log import debug
 from bucket.provider import (
     PERMISSION_READ,
     PERMISSION_READWRITE,
@@ -27,7 +26,7 @@ from bucket.provider import (
     ProviderError,
     StorageProvider,
 )
-from bucket.providers.s3 import S3BucketOps, make_s3_client
+from bucket.providers.s3 import S3BucketOps, make_s3_client, wait_until_key_usable
 
 API_BASE = "https://api.cloudflare.com/client/v4"
 
@@ -56,8 +55,6 @@ ERR_INVALID_TOKEN = 1000
 
 # How long to wait for a new key to start working: it takes a few seconds after the API returns it.
 KEY_PROPAGATION_TIMEOUT = 60
-KEY_PROPAGATION_POLL_INTERVAL = 2
-_KEY_NOT_READY_CODES = {"InvalidAccessKeyId", "SignatureDoesNotMatch", "AccessDenied", "Unauthorized", "Forbidden", "401", "403"}
 
 
 class CloudflareError(ProviderError):
@@ -254,31 +251,8 @@ class CloudflareProvider(S3BucketOps, StorageProvider):
         return key
 
     def _wait_until_usable(self, key: AccessKey, bucket: Bucket):
-        """Wait until a new key works, so the settings printed for it can be used straight away. Never raises:
-        the key's secret can't be shown again, so it must reach the user whatever happens here."""
-        from botocore.exceptions import BotoCoreError, ClientError
-
         s3 = make_s3_client(self.endpoint_url(bucket.region), "auto", key.access_key, key.secret_key)
-        deadline = time.monotonic() + KEY_PROPAGATION_TIMEOUT
-        with Spinner("Waiting for Cloudflare to activate the access key", enabled=not (d.opt and d.opt.quiet)):
-            while True:
-                try:
-                    s3.list_objects_v2(Bucket=bucket.name, MaxKeys=1)
-                    return
-                except ClientError as e:
-                    code = str(e.response.get("Error", {}).get("Code"))
-                    if code not in _KEY_NOT_READY_CODES:
-                        info(f"Warning: could not check that the new access key works: {e}")
-                        return
-                    if d.opt and d.opt.debug:
-                        debug(f"New key not active yet ({code}), retrying")
-                except BotoCoreError as e:
-                    info(f"Warning: could not check that the new access key works: {e}")
-                    return
-                if time.monotonic() > deadline:
-                    info("Warning: the new access key isn't working yet. It should start working within a few minutes.")
-                    return
-                time.sleep(KEY_PROPAGATION_POLL_INTERVAL)
+        wait_until_key_usable(s3, bucket.name, "Cloudflare", timeout=KEY_PROPAGATION_TIMEOUT)
 
     # R2 has no bucket tags, so ownership is recorded with a marker token whose only policy
     # denies access to the bucket's objects. It can't be used for anything, and its value is
