@@ -288,6 +288,7 @@ Some Spaces behavior that shapes how `bucket` works, measured on a live account:
 - Each region's S3 endpoint lists only the buckets in that region, so `list` asks every region, in parallel.
 - Creating a Spaces key takes about 5 seconds and deleting one about 2, so the temporary key adds about 7 seconds to every command that touches buckets. New keys work as soon as the API returns them, but `bucket` retries for up to 90 seconds in case they don't.
 - A bucket can still show up in `list` for a short time after it has been destroyed.
+- Deleting a key that DigitalOcean has just listed can, rarely, fail as "not found". `bucket` then checks whether the key is gone, and tries again if it isn't.
 - Key names are limited to 3-128 characters. The longest name `bucket` can make (a 63-character bucket name with a 32-character label) is 107.
 
 ### How it works on Cloudflare
