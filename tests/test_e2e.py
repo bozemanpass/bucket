@@ -260,7 +260,13 @@ class TestBucketLifecycle:
     def test_revoke_key(self, config_file, names):
         access_key = self.creds["read"]["access_key"]
         run_ok("revoke-key", "--no-confirm", access_key, config_file=config_file)
-        listed = run_ok("list-keys", names["main"], "-q", config_file=config_file).stdout.split()
+        # Google can go on listing a revoked key for a few seconds.
+        deadline = time.monotonic() + 60
+        while True:
+            listed = run_ok("list-keys", names["main"], "-q", config_file=config_file).stdout.split()
+            if access_key not in listed or time.monotonic() > deadline:
+                break
+            time.sleep(3)
         assert access_key not in listed
         assert self.creds["readwrite"]["access_key"] in listed
 

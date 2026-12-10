@@ -390,6 +390,7 @@ Some GCP behavior that shapes how `bucket` works, measured on a live project:
 - Every bucket has the same S3 endpoint, `https://storage.googleapis.com`, and applications should use the region `auto`, which is what `bucket` prints.
 - A new key works on and off for about 7 seconds before it settles down; `bucket` waits until it has worked 12 times running before printing it.
 - A key stops working within about 7 seconds of its account being deleted. Deleting only the key left it working for 3 minutes.
+- For up to about 10 seconds after a service account is made or deleted, Google can give out-of-date answers about it, differing from one request to the next. So `bucket` keeps looking before it decides that an account is missing, and a key can still show up in `list-keys` for a few seconds after it has been revoked.
 - Bucket names can't start with `goog` or contain `google`.
 
 ## Development

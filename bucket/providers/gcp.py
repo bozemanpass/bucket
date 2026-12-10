@@ -107,6 +107,11 @@ PERMISSION_ROLES = {
 # How long to wait for Google's services to learn of a new service account, which takes a few seconds.
 ACCOUNT_PROPAGATION_TIMEOUT = 60
 ACCOUNT_PROPAGATION_POLL_INTERVAL = 2
+# How long to go on looking for an account that seems to be missing. New ones come and go for up to 9 seconds.
+ACCOUNT_LOOKUP_TIMEOUT = 15
+ACCOUNT_LOOKUP_POLL_INTERVAL = 0.5
+# Keys made this recently may belong to such an account. Generous, in case this computer's clock is wrong.
+RECENT_KEY_SECONDS = 300
 # A new key works on and off for about 7 seconds before it settles down, so it must work for about that long to count as ready.
 KEY_PROPAGATION_TIMEOUT = 90
 KEY_PROPAGATION_SUCCESSES = 12
@@ -194,6 +199,13 @@ def _permission_from_policy(policy, email) -> str:
     if not roles:
         return "none"
     return next((p for p, expected in PERMISSION_ROLES.items() if roles == expected), "other")
+
+
+def _is_recent(hmac_key) -> bool:
+    from datetime import datetime, timezone
+
+    created = datetime.fromisoformat(hmac_key["timeCreated"].replace("Z", "+00:00"))
+    return abs((datetime.now(timezone.utc) - created).total_seconds()) < RECENT_KEY_SECONDS
 
 
 def _cors_rule_to_json(rule: CorsRule) -> dict:
@@ -346,31 +358,68 @@ class GcpProvider(StorageProvider):
                 return {}
             raise
 
+    def _get_account(self, email) -> dict:
+        """Look up one service account; None if it has been deleted."""
+        try:
+            return self._request("GET", f"{self._accounts_url}/{email}")
+        except GcpError as e:
+            if e.status == 404:
+                return None
+            raise
+
+    def _find_account(self, email) -> dict:
+        """Look up a service account that may be new; None if it stays missing for as long as a new one might."""
+        deadline = time.monotonic() + ACCOUNT_LOOKUP_TIMEOUT
+        while True:
+            account = self._get_account(email)
+            if account or time.monotonic() > deadline:
+                return account
+            time.sleep(ACCOUNT_LOOKUP_POLL_INTERVAL)
+
+    # Google's servers take several seconds to agree about service accounts. Meanwhile both the list of accounts and
+    # looking one up can miss a new account, or show a deleted one, and the answer can differ from one request to the
+    # next. Bucket policies are always up to date. So an account is taken to be missing only if it stays missing, and
+    # a key that has lost its access counts as revoked if either way of looking says that its account has gone.
+
+    def _issued_key(self, hmac_key, listed_account, get_policy) -> AccessKey:
+        """Describe a key issued by this provider; None if it has been revoked."""
+        email = hmac_key["serviceAccountEmail"]
+        # Only a new key is worth waiting for: an older one whose account is missing has been revoked.
+        account = listed_account or (self._find_account(email) if _is_recent(hmac_key) else self._get_account(email))
+        if account is None:
+            return None
+        bucket = self._bucket_of(account)
+        permission = _permission_from_policy(get_policy(bucket), email) if bucket else "unknown"
+        if permission == "none" and not (listed_account and self._get_account(email)):
+            return None
+        return self._key_from_json(hmac_key, account.get("displayName") or email, Grant(bucket=bucket, permission=permission))
+
+    @staticmethod
+    def _key_from_json(hmac_key, name, grant) -> AccessKey:
+        return AccessKey(access_key=hmac_key["accessId"], name=name, grants=[grant], created=hmac_key.get("timeCreated") or "")
+
     def list_keys(self, bucket_name=None) -> list:
         from concurrent.futures import ThreadPoolExecutor
 
         accounts = self._issued_accounts()
-        bucket_of = {email: self._bucket_of(a) for email, a in accounts.items()}
-        listed = [k for page in self._pages(self._hmac_keys_url) for k in page.get("items") or []]
-        # For a while after a key is revoked, Google goes on listing it, though its account has gone.
-        listed = [
-            k for k in listed if k["serviceAccountEmail"] in accounts or not self._is_issued_account(k["serviceAccountEmail"])
-        ]
-        if bucket_name:
-            listed = [k for k in listed if bucket_of.get(k["serviceAccountEmail"]) == bucket_name]
-        bucket_names = sorted({bucket_of.get(k["serviceAccountEmail"]) for k in listed} - {None, ""})
-        with ThreadPoolExecutor(max_workers=8) as pool:
-            policies = dict(zip(bucket_names, pool.map(self._get_policy, bucket_names)))
-        keys = []
-        for k in listed:
-            email = k["serviceAccountEmail"]
-            name = (accounts.get(email) or {}).get("displayName") or email
-            bucket = bucket_of.get(email)
+        policies = {}
+
+        def get_policy(name):
+            if name not in policies:
+                policies[name] = self._get_policy(name)
+            return policies[name]
+
+        def describe(hmac_key):
+            email = hmac_key["serviceAccountEmail"]
+            if self._is_issued_account(email):
+                return self._issued_key(hmac_key, accounts.get(email), get_policy)
             # The access of an account made elsewhere can come from many places, so isn't worked out.
-            permission = _permission_from_policy(policies[bucket], email) if bucket else "unknown"
-            grants = [Grant(bucket=bucket or "", permission=permission)]
-            keys.append(AccessKey(access_key=k["accessId"], name=name, grants=grants, created=k.get("timeCreated") or ""))
-        return keys
+            return self._key_from_json(hmac_key, email, Grant(bucket="", permission="unknown"))
+
+        hmac_keys = [k for page in self._pages(self._hmac_keys_url) for k in page.get("items") or []]
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            keys = [k for k in pool.map(describe, hmac_keys) if k]
+        return [k for k in keys if not bucket_name or bucket_name in k.buckets()]
 
     def _until_account_known(self, request):
         """Call request until Google's storage service has learned of the new service account it uses."""
@@ -459,21 +508,34 @@ class GcpProvider(StorageProvider):
         )
 
     def _delete_account(self, email):
-        self._request("DELETE", f"{self._accounts_url}/{email}")
+        self._until_account_known(lambda: self._request("DELETE", f"{self._accounts_url}/{email}"))
 
     def delete_key(self, access_key):
         url = f"{self._hmac_keys_url}/{access_key}"
         email = self._request("GET", url)["serviceAccountEmail"]
-        account = self._issued_accounts().get(email)
+        account = self._find_account(email) if self._is_issued_account(email) else None
         if account:
             # The account exists only to hold the key. Deleting it deletes the key too, and stops it working
             # sooner than deleting only the key would. Bucket policies would go on listing the deleted account.
             if self._bucket_of(account):
                 self._remove_access(self._bucket_of(account), email)
             self._delete_account(email)
-        else:
+            return
+        try:
             self._request("PUT", url, json={"state": "INACTIVE"})  # Google won't delete an active key.
             self._request("DELETE", url)
+        except GcpError:
+            # Expected if the key went with its account, which Google can take a few seconds to show.
+            if not self._is_issued_account(email) or self._is_key_active(url):
+                raise
+
+    def _is_key_active(self, url) -> bool:
+        try:
+            return self._request("GET", url).get("state") == "ACTIVE"
+        except GcpError as e:
+            if e.status == 404:
+                return False
+            raise
 
     def validate_key_name(self, name) -> str:
         if len(name) > MAX_KEY_NAME_LENGTH:
