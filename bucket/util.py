@@ -2,7 +2,8 @@ import json
 import re
 
 from bucket.constants import KEY_NAME_PREFIX
-from bucket.log import fatal_error, output
+from bucket.di import d
+from bucket.log import fatal_error, info, output
 from bucket.provider import ALLOW_ALL_CORS_RULES, AccessKey, Bucket, CorsRule, StorageProvider
 
 _label_pattern = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
@@ -108,27 +109,29 @@ def print_credentials(provider: StorageProvider, bucket: Bucket, key: AccessKey,
     endpoint = provider.endpoint_url(bucket.region)
     region = provider.signing_region(bucket.region)
     permission = key_permission(key, bucket.name)
+    environment = provider.application_environment()
+    warning = provider.application_warning()
     if fmt == "json":
-        output(
-            json.dumps(
-                {
-                    "endpoint": endpoint,
-                    "region": region,
-                    "bucket": bucket.name,
-                    "access_key": key.access_key,
-                    "secret_key": key.secret_key,
-                    "permission": permission,
-                    "key_name": key.name,
-                },
-                indent=2,
-            )
-        )
+        obj = {
+            "endpoint": endpoint,
+            "region": region,
+            "bucket": bucket.name,
+            "access_key": key.access_key,
+            "secret_key": key.secret_key,
+            "permission": permission,
+            "key_name": key.name,
+        }
+        if environment:
+            obj["environment"] = environment
+        output(json.dumps(obj, indent=2))
     elif fmt == "env":
         output(f"AWS_ENDPOINT_URL={endpoint}")
         output(f"AWS_REGION={region}")
         output(f"AWS_ACCESS_KEY_ID={key.access_key}")
         output(f"AWS_SECRET_ACCESS_KEY={key.secret_key}")
         output(f"S3_BUCKET={bucket.name}")
+        for variable, value in environment.items():
+            output(f"{variable}={value}")
     else:
         output("Enter these settings in the application that will use the bucket:")
         output("")
@@ -141,3 +144,12 @@ def print_credentials(provider: StorageProvider, bucket: Bucket, key: AccessKey,
         output(f"This key has {permission} access to this bucket only.")
         output("The secret key is shown only this once: copy it somewhere safe now.")
         output("If it is lost, make a new key with 'bucket create-key' and revoke this one with 'bucket revoke-key'.")
+        if environment:
+            output("")
+            output("If uploads fail, set these environment variables for the application too:")
+            for variable, value in environment.items():
+                output(f"  {variable}={value}")
+    if warning and not (d.opt and d.opt.quiet):
+        if fmt == "text":
+            info("")
+        info(warning)

@@ -186,6 +186,14 @@ class StorageProvider(ABC):
         """The region name an application should give its S3 client for a bucket in this region."""
         return region
 
+    def application_environment(self) -> dict:
+        """Environment variables, besides the credentials, that applications using Amazon's SDKs need."""
+        return {}
+
+    def application_warning(self) -> str:
+        """What a user should know about applications that may not work with this provider; None if nothing."""
+        return None
+
     def saved_config(self) -> dict:
         """Settings the provider worked out for itself, such as an account ID, for init to write to the config file."""
         return {}

@@ -49,6 +49,18 @@ class TestCreate:
         assert "AWS_ACCESS_KEY_ID=AK1" in result.stdout
         assert "S3_BUCKET=my-backups" in result.stdout
 
+    @pytest.mark.parametrize("fmt", ["text", "json", "env"])
+    def test_prints_what_applications_need_besides_credentials(self, config_file, provider, fmt):
+        provider.application_environment = lambda: {"SOME_SETTING": "some_value"}
+        provider.application_warning = lambda: "Some applications won't work"
+        result = run(config_file, "create", "my-bucket", "-o", fmt)
+        assert result.exit_code == 0, result.output
+        if fmt == "json":
+            assert json.loads(result.stdout)["environment"] == {"SOME_SETTING": "some_value"}
+        else:
+            assert "SOME_SETTING=some_value" in result.stdout
+        assert "won't work" in result.stderr and "won't work" not in result.stdout
+
     def test_region_override_and_read_permission(self, config_file, provider):
         result = run(config_file, "create", "my-backups", "-r", "ams3", "--permission", "read", "-o", "json")
         creds = json.loads(result.stdout)
@@ -318,6 +330,30 @@ class TestInit:
         assert result.exit_code == 0, result.output
         assert "aws iam create-access-key" in result.stderr
         assert path.read_text() == "aws:\n  access-key-id: AKIA1\n  secret-access-key: secret456\n  region: nyc3\n"
+
+    def test_gcp_prints_the_setup_script_and_keeps_a_private_copy_of_the_key_file(self, tmp_path, monkeypatch):
+        monkeypatch.setattr("bucket.subcommands.init.create_provider", lambda name, cfg: FakeProvider())
+        downloaded = tmp_path / "bucket-key.json"
+        downloaded.write_text('{"type": "service_account", "project_id": "proj", "private_key_id": "0123456789abcdef"}')
+        path = tmp_path / "config" / "config.yml"
+        result = CliRunner(mix_stderr=False).invoke(
+            main, ["--config-file", str(path), "init", "--provider", "gcp", "--region", "nyc3"], input=f"'{downloaded}'\n"
+        )
+        assert result.exit_code == 0, result.output
+        assert "gcloud iam service-accounts keys create" in result.stderr
+        copy = path.parent / "proj-0123456789ab.json"
+        assert copy.read_text() == downloaded.read_text()
+        assert stat.S_IMODE(os.stat(copy).st_mode) == 0o600
+        assert path.read_text() == f"gcp:\n  credentials-file: {copy}\n  region: nyc3\n"
+
+    def test_gcp_refuses_a_file_that_is_not_a_key(self, tmp_path):
+        wrong = tmp_path / "wrong.json"
+        wrong.write_text("{}")
+        path = tmp_path / "config.yml"
+        for options in (["--credentials-file", str(wrong)], ["--access-token", "x"], ["--credentials-file", str(tmp_path / "no")]):
+            result = CliRunner(mix_stderr=False).invoke(main, ["--config-file", str(path), "init", "--provider", "gcp", *options])
+            assert result.exit_code == 1 and result.stderr.startswith("Error:")
+        assert not path.exists()
 
     def test_key_id_only_for_providers_that_use_one(self, tmp_path):
         path = tmp_path / "config.yml"

@@ -17,7 +17,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        provider: [digital-ocean, cloudflare, backblaze, aws]
+        provider: [digital-ocean, cloudflare, backblaze, aws, gcp]
     environment: e2e
     permissions:
       contents: read
@@ -41,12 +41,14 @@ jobs:
           E2E_B2_KEY: ${{ secrets.E2E_B2_KEY }}
           E2E_AWS_KEY_ID: ${{ secrets.E2E_AWS_KEY_ID }}
           E2E_AWS_KEY: ${{ secrets.E2E_AWS_KEY }}
+          E2E_GCP_KEY: ${{ secrets.E2E_GCP_KEY }}
         run: |
           case "$PROVIDER" in
             digital-ocean) names="E2E_DO_TOKEN" ;;
             cloudflare) names="E2E_CF_TOKEN" ;;
             backblaze) names="E2E_B2_KEY_ID E2E_B2_KEY" ;;
             aws) names="E2E_AWS_KEY_ID E2E_AWS_KEY" ;;
+            gcp) names="E2E_GCP_KEY" ;;
             *) echo "::error::No secrets listed for provider $PROVIDER."; exit 1 ;;
           esac
           for name in $names; do
@@ -55,6 +57,14 @@ jobs:
               exit 1
             fi
           done
+      # The secret holds the contents of the key file, but bucket reads it from a file.
+      - name: "Write the GCP key file"
+        if: matrix.provider == 'gcp'
+        env:
+          E2E_GCP_KEY: ${{ secrets.E2E_GCP_KEY }}
+        run: |
+          (umask 077 && printf '%s' "$E2E_GCP_KEY" > "$RUNNER_TEMP/gcp-key.json")
+          echo "E2E_GCP_CREDENTIALS_FILE=$RUNNER_TEMP/gcp-key.json" >> "$GITHUB_ENV"
       - name: "Run E2E tests"
         env:
           E2E_PROVIDER: ${{ matrix.provider }}
@@ -65,6 +75,6 @@ jobs:
           E2E_AWS_KEY_ID: ${{ secrets.E2E_AWS_KEY_ID }}
           E2E_AWS_KEY: ${{ secrets.E2E_AWS_KEY }}
           # Each provider gets only its own region variable (E2E_REGION for DigitalOcean, as before); unset means the default.
-          # Backblaze has none: an account has only one region. AWS always uses the default.
+          # Backblaze has none: an account has only one region. AWS and GCP always use the default.
           E2E_REGION: ${{ matrix.provider == 'cloudflare' && vars.E2E_CF_REGION || matrix.provider == 'digital-ocean' && vars.E2E_REGION || '' }}
         run: uv run pytest tests/test_e2e.py -v -m e2e
