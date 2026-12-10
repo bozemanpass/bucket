@@ -1,5 +1,6 @@
 import json
 import re
+from datetime import datetime, timezone
 from urllib.parse import unquote
 
 import pytest
@@ -18,6 +19,8 @@ class FakeGoogle:
 
     def __init__(self):
         self.accounts, self.hmac_keys, self.buckets, self.policies, self.objects = {}, {}, {}, {}, {}
+        self.stale_accounts = None  # What the list of accounts shows, if it is out of date
+        self.now = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
         self.calls = []
         self.failures = []  # (method, URL pattern, error) to raise once each, in order
 
@@ -28,7 +31,12 @@ class FakeGoogle:
 
     def add_hmac_key(self, email):
         access_id = f"GOOG{len(self.calls)}"
-        self.hmac_keys[access_id] = {"accessId": access_id, "serviceAccountEmail": email, "state": "ACTIVE"}
+        self.hmac_keys[access_id] = {
+            "accessId": access_id,
+            "serviceAccountEmail": email,
+            "state": "ACTIVE",
+            "timeCreated": self.now,
+        }
         return access_id
 
     def request(self, method, url, params=None, json=None):
@@ -53,8 +61,13 @@ class FakeGoogle:
 
     def _iam(self, method, url, params, body):
         email = url.partition("/serviceAccounts/")[2]
+        if method == "GET" and email:
+            if email not in self.accounts:
+                raise GcpError("no such account", status=404)
+            return self.accounts[email]
         if method == "GET":
-            return self._page("accounts", list(self.accounts.values()), params)
+            listed = self.accounts if self.stale_accounts is None else self.stale_accounts
+            return self._page("accounts", list(listed.values()), params)
         if method == "POST":
             assert 6 <= len(body["accountId"]) <= 30 and len(body["serviceAccount"]["displayName"]) <= 100
             account = {"email": f"{body['accountId']}@proj.iam.gserviceaccount.com", **body["serviceAccount"]}
@@ -124,7 +137,9 @@ def provider(google, tmp_path, monkeypatch):
     provider = GcpProvider({"credentials-file": str(key_file), "region": REGION})
     provider._request = google.request
     provider._wait_until_usable = lambda key, bucket: None
-    monkeypatch.setattr(gcp.time, "sleep", lambda seconds: None)
+    clock = [0.0]
+    monkeypatch.setattr(gcp.time, "sleep", lambda seconds: clock.__setitem__(0, clock[0] + seconds))
+    monkeypatch.setattr(gcp.time, "monotonic", lambda: clock[0])
     return provider
 
 
@@ -215,6 +230,55 @@ def test_revoking_a_key_made_elsewhere_keeps_its_account(provider, google):
 def test_revoked_key_still_listed_by_google_is_left_out(provider, google):
     google.add_hmac_key("bucket-cli-0123456789abcdef@proj.iam.gserviceaccount.com")
     assert provider.list_keys() == []
+
+
+def test_new_key_is_found_before_google_lists_its_account(provider, google):
+    google.stale_accounts = {}
+    key = provider.create_key("bucket-cli-mine-app", MINE, "readwrite")
+    assert [(k.access_key, k.grants) for k in provider.list_keys("mine")] == [(key.access_key, [Grant("mine", "readwrite")])]
+    provider.delete_key(key.access_key)
+    assert google.accounts == {} and google.hmac_keys == {} and roles_of(google, "mine") == set()
+
+
+def test_new_account_that_google_sometimes_misses_is_still_found_and_deleted(provider, google):
+    key = provider.create_key("bucket-cli-mine-app", MINE, "readwrite")
+    google.stale_accounts = {}
+    missing = GcpError("Unknown service account", status=404)
+    google.failures = [("GET", "/serviceAccounts/", missing)] * 3
+    assert [k.access_key for k in provider.list_keys("mine")] == [key.access_key]
+    google.failures = [("GET", "/serviceAccounts/", missing)] * 3 + [("DELETE", "/serviceAccounts/", missing)]
+    provider.delete_key(key.access_key)
+    assert google.accounts == {} and google.hmac_keys == {} and roles_of(google, "mine") == set()
+
+
+def test_key_is_deleted_even_if_its_account_is_never_found(provider, google):
+    access_key = google.add_hmac_key("bucket-cli-0123456789abcdef@proj.iam.gserviceaccount.com")
+    provider.delete_key(access_key)
+    assert google.hmac_keys == {}
+
+
+def test_failure_to_revoke_is_reported(provider, google):
+    access_key = google.add_hmac_key("bucket-cli-0123456789abcdef@proj.iam.gserviceaccount.com")
+    google.failures = [("PUT", "/hmacKeys/", GcpError("denied", status=403))]
+    with pytest.raises(GcpError, match="denied"):
+        provider.delete_key(access_key)
+
+
+@pytest.mark.parametrize("still_listed, still_found", [(True, False), (False, True)])
+def test_revoked_key_is_left_out_while_google_catches_up(provider, google, still_listed, still_found):
+    key = provider.create_key("bucket-cli-mine-app", MINE, "readwrite")
+    accounts, hmac_keys = dict(google.accounts), dict(google.hmac_keys)
+    provider.delete_key(key.access_key)
+    google.hmac_keys = hmac_keys
+    google.stale_accounts = accounts if still_listed else {}
+    google.accounts = accounts if still_found else {}
+    assert provider.list_keys() == []
+
+
+def test_key_that_lost_its_access_is_still_listed(provider, google):
+    key = provider.create_key("bucket-cli-mine-app", MINE, "readwrite")
+    google.policies["mine"]["bindings"] = []
+    assert [(k.access_key, k.grants) for k in provider.list_keys("mine")] == [(key.access_key, [Grant("mine", "none")])]
 
 
 def test_key_whose_description_was_changed_is_still_listed(provider, google):
