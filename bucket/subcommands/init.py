@@ -1,3 +1,4 @@
+import os
 from pathlib import Path
 
 import click
@@ -8,6 +9,8 @@ from bucket.log import fatal_error, info
 from bucket.provider import ProviderError
 from bucket.providers import KNOWN_PROVIDERS, create_provider
 from bucket.providers.aws import SETUP_SCRIPT as AWS_SETUP_SCRIPT
+from bucket.providers.gcp import SETUP_SCRIPT as GCP_SETUP_SCRIPT
+from bucket.providers.gcp import load_key_file
 
 # What a first-time user needs to be told to get an API token, per provider.
 _TOKEN_HELP = {
@@ -51,6 +54,19 @@ _TOKEN_HELP = {
         "else in your AWS account.\n"
         f"\n{AWS_SETUP_SCRIPT}"
     ),
+    "gcp": (
+        "bucket needs a Google Cloud key file. To create one:\n"
+        "  1. Log in at https://console.cloud.google.com, and make a project just for buckets (choose the project's name\n"
+        "     at the top of the page, then New project). Make sure it is linked to a billing account\n"
+        "  2. With the new project selected, open Cloud Shell, a command line in the browser: choose its icon (>_) at\n"
+        "     the top of the page\n"
+        "  3. Copy the whole script below, from '(' to ')', paste it into Cloud Shell, press Enter if it doesn't start by\n"
+        "     itself, and choose Authorize if asked\n"
+        "  4. Check that it names the right project, and save the file it offers to download, bucket-key.json\n"
+        "The script makes a service account named bucket-admin, whose key can manage the project's storage, and make and\n"
+        "delete service accounts in the project, but nothing else.\n"
+        f"\n{GCP_SETUP_SCRIPT}"
+    ),
 }
 # The config key for the provider's secret, and what to call it when asking for it.
 _TOKEN_KEY = {
@@ -58,9 +74,28 @@ _TOKEN_KEY = {
     "cloudflare": ("api-token", "API token"),
     "backblaze": ("application-key", "applicationKey"),
     "aws": ("secret-access-key", "Secret access key"),
+    "gcp": ("credentials-file", "Key file"),
 }
 # The same, for providers whose secret comes with an ID.
 _KEY_ID_KEY = {"backblaze": ("key-id", "keyID"), "aws": ("access-key-id", "Access key ID")}
+
+
+def _save_key_file(path, config_dir: Path, dry_run) -> str:
+    """Copy a GCP key file from wherever it was downloaded to the config file's directory, readable only by
+    its owner, and return the copy's path."""
+    source = Path(path).expanduser()
+    key = load_key_file(source)
+    # Named after the key, as Google does, so it can't replace the file for another key.
+    target = config_dir.absolute() / f"{key.get('project_id')}-{str(key.get('private_key_id'))[:12]}.json"
+    if dry_run or (target.exists() and target.samefile(source)):
+        return str(target)
+    config_dir.mkdir(parents=True, exist_ok=True)
+    fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write(source.read_text())
+    os.chmod(target, 0o600)
+    info(f"Copied the key file to {target}. You can delete {source}")
+    return str(target)
 
 
 @click.command(help="Create the config file, for first-time setup")
@@ -69,11 +104,12 @@ _KEY_ID_KEY = {"backblaze": ("key-id", "keyID"), "aws": ("access-key-id", "Acces
     "--access-token", metavar="<TOKEN>", help="API token, or the secret part of a Backblaze or AWS key (asked for if not given)"
 )
 @click.option("--key-id", metavar="<ID>", help="ID of the Backblaze or AWS key (asked for if not given)")
+@click.option("--credentials-file", metavar="<PATH>", help="GCP key file (asked for if not given)")
 @click.option("--region", "-r", metavar="<REGION>", help="Default region for new buckets (asked for if not given)")
 @click.option("--force", is_flag=True, default=False, help="Overwrite an existing config file")
 @click.option("--no-verify", is_flag=True, default=False, help="Don't check the token with the provider before saving it")
 @click.pass_context
-def command(context, provider, access_token, key_id, region, force, no_verify):
+def command(context, provider, access_token, key_id, credentials_file, region, force, no_verify):
     config_file = context.obj
     config_path = config.resolve_config_file_path(config_file)
     if Path(config_path).exists() and not force:
@@ -87,15 +123,24 @@ def command(context, provider, access_token, key_id, region, force, no_verify):
 
     if key_id and provider not in _KEY_ID_KEY:
         fatal_error(f"Error: --key-id doesn't apply to {provider}")
+    uses_file = provider == "gcp"
+    if credentials_file and not uses_file:
+        fatal_error(f"Error: --credentials-file doesn't apply to {provider}")
+    if access_token and uses_file:
+        fatal_error(f"Error: --access-token doesn't apply to {provider}: use --credentials-file")
 
-    if not access_token or (provider in _KEY_ID_KEY and not key_id):
+    if not (credentials_file if uses_file else access_token) or (provider in _KEY_ID_KEY and not key_id):
         info(_TOKEN_HELP[provider])
     provider_config = {}
     if provider in _KEY_ID_KEY:
         config_key, prompt = _KEY_ID_KEY[provider]
         provider_config[config_key] = key_id or click.prompt(prompt).strip()
     config_key, prompt = _TOKEN_KEY[provider]
-    provider_config[config_key] = access_token or click.prompt(prompt, hide_input=True).strip()
+    if uses_file:
+        # A path dragged into a terminal can arrive in quotes.
+        provider_config[config_key] = credentials_file or click.prompt("Path to the key file").strip().strip("'\"")
+    else:
+        provider_config[config_key] = access_token or click.prompt(prompt, hide_input=True).strip()
 
     storage = create_provider(provider, provider_config)
     if not no_verify:
@@ -127,6 +172,8 @@ def command(context, provider, access_token, key_id, region, force, no_verify):
 
     if not no_verify:
         provider_config.update(storage.saved_config())
+    if uses_file:
+        provider_config[config_key] = _save_key_file(provider_config[config_key], Path(config_path).parent, d.opt.dry_run)
 
     if d.opt.dry_run:
         info(f"Dry run: would write config file {config_path}")

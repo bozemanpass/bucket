@@ -147,7 +147,9 @@ def write_new(config_file_name: str, provider_name: str, provider_config: dict) 
     config_path.parent.mkdir(parents=True, exist_ok=True)
     # Create the file with owner-only permissions from the start: it holds an API token.
     fd = os.open(config_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    writer = yaml()
+    writer.width = 4096  # Don't wrap long values, such as file paths, onto a second line.
     with os.fdopen(fd, "w") as f:
-        yaml().dump({provider_name: provider_config}, f)
+        writer.dump({provider_name: provider_config}, f)
     os.chmod(config_path, 0o600)
     return str(config_path)

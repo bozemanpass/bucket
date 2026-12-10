@@ -3,11 +3,11 @@ CLI utility to create and manage object storage (S3) buckets
 
 `bucket` is for people who need an S3-compatible storage bucket, for example because an application they run wants somewhere to put its backups, but who aren't experts in S3 or in the cloud provider's console. One command creates the bucket and an access key that can use only that bucket, and prints the settings to enter into the application.
 
-Supports [DigitalOcean Spaces](https://www.digitalocean.com/products/spaces), [Cloudflare R2](https://www.cloudflare.com/developer-platform/products/r2/), [Backblaze B2](https://www.backblaze.com/cloud-storage) and [Amazon S3](https://aws.amazon.com/s3/) on AWS. It is a sibling of [machine](https://github.com/stirlingbridge/machine), which does the same job for virtual machines.
+Supports [DigitalOcean Spaces](https://www.digitalocean.com/products/spaces), [Cloudflare R2](https://www.cloudflare.com/developer-platform/products/r2/), [Backblaze B2](https://www.backblaze.com/cloud-storage), [Amazon S3](https://aws.amazon.com/s3/) on AWS and [Google Cloud Storage](https://cloud.google.com/storage) on GCP, though [some applications can't use Google's](#applications-that-dont-work-with-gcp). It is a sibling of [machine](https://github.com/stirlingbridge/machine), which does the same job for virtual machines.
 
 ## Quick start
 
-The steps below use DigitalOcean. For the others, see [Quick start on Cloudflare](#quick-start-on-cloudflare), [Quick start on Backblaze](#quick-start-on-backblaze) and [Quick start on AWS](#quick-start-on-aws).
+The steps below use DigitalOcean. For the others, see [Quick start on Cloudflare](#quick-start-on-cloudflare), [Quick start on Backblaze](#quick-start-on-backblaze), [Quick start on AWS](#quick-start-on-aws) and [Quick start on GCP](#quick-start-on-gcp).
 
 1. Make a [DigitalOcean](https://www.digitalocean.com/) account and add a payment method.
 2. Create an API token: in the DigitalOcean control panel, go to **API**, then **Tokens**, then **Generate New Token**. Choose **Full Access**, or **Custom Scopes** with the `spaces_key` create, read and delete scopes. Copy the token.
@@ -72,6 +72,26 @@ Backblaze bills B2 by use: storage beyond a free allowance, and downloads beyond
 
 AWS bills S3 by use: storage, requests and downloads. Downloading data can cost several times more than storing it for a month. See their [pricing page](https://aws.amazon.com/s3/pricing/).
 
+### Quick start on GCP
+
+Before you choose GCP, check that your application can use it: see [Applications that don't work with GCP](#applications-that-dont-work-with-gcp).
+
+1. Make a [Google Cloud](https://cloud.google.com/) account. It starts as a free trial: **upgrade to a paid account before you store anything you want to keep**, because when the trial ends, after 90 days or when its credit runs out, you lose what is in it.
+2. In the [Google Cloud console](https://console.cloud.google.com), make a project just for buckets: choose the project's name at the top of the page, then **New project**. Make sure it is linked to your billing account, and select it.
+3. Run:
+   ```
+   bucket init --provider gcp
+   ```
+   This prints a short script. In the console, with the new project selected, open **Cloud Shell** (the `>_` icon at the top of the page), and paste the script there. It makes a service account named `bucket-admin`, and offers you a key file to download, `bucket-key.json`.
+4. Give `bucket init` the path of the key file, and pick the region nearest to where the bucket will be used. `init` keeps its own copy of the file, next to the config file, so you can then delete the one you downloaded, and the one in Cloud Shell.
+
+   Keep the key safe. It controls all the storage in the project, and can delete the project's service accounts, which is why the project should be used for nothing else.
+5. Create a bucket with `bucket create my-app-backups`, as on DigitalOcean. Google's bucket names are shared by all its customers, so you may need a more distinctive name.
+
+If the script fails with an error that mentions `disableServiceAccountKeyCreation`, your account belongs to an organization that doesn't allow keys like these, which is Google's default for organizations made since May 2024. Someone with the **Organization Policy Administrator** role can [turn that policy off](https://docs.cloud.google.com/resource-manager/docs/secure-by-default-organizations) for the project. Otherwise `bucket` can't work there.
+
+Google bills Cloud Storage by use: storage beyond a small free allowance in some US regions, requests and downloads. Downloading data can cost several times more than storing it for a month. See their [pricing page](https://cloud.google.com/storage/pricing).
+
 ## Install
 
 Install directly from the GitHub repository using [uv](https://docs.astral.sh/uv/):
@@ -89,6 +109,8 @@ Alternatively, download the `bucket` binary from the [releases page](https://git
 chmod +x bucket
 sudo mv bucket /usr/local/bin/
 ```
+
+That file works with GCP only on 64-bit Intel or AMD Linux with Python 3.13, because Google's library includes compiled code. For GCP on anything else, install with uv.
 
 ## Usage
 
@@ -152,6 +174,19 @@ aws:
 | `secret-access-key` | Yes | The secret access key that goes with it |
 | `region` | Yes | Default region for new buckets (see `bucket regions`) |
 
+For GCP:
+
+```yaml
+gcp:
+    credentials-file: /home/alice/.config/bucket/my-project-0123456789ab.json
+    region: us-west1
+```
+
+| Key | Required | Description |
+|-----|----------|-------------|
+| `credentials-file` | Yes | Path of the key file made by the script that `bucket init` prints (see [Quick start on GCP](#quick-start-on-gcp)). It also says which project to use |
+| `region` | Yes | Default region for new buckets (see `bucket regions`) |
+
 If more than one provider section is present, add a `provider:` key to select one.
 
 The optional `cors:` section holds named CORS configurations (see [CORS](#cors)).
@@ -187,7 +222,7 @@ Options:
 | `check` | Check the config file and API token |
 | `version` | Display version |
 
-Run `bucket <command> --help` for each command's options. Commands that print data accept `--output json` (`-o json`). `create` and `create-key` also accept `-o env`, which prints the credentials as `AWS_*` environment variable settings.
+Run `bucket <command> --help` for each command's options. Commands that print data accept `--output json` (`-o json`). `create` and `create-key` also accept `-o env`, which prints the credentials as `AWS_*` environment variable settings. If the provider needs other settings too, as GCP does, `env` includes them and `json` has them under `environment`.
 
 #### Access keys
 
@@ -239,7 +274,7 @@ An entry is one rule, as above, or a list of rules. Each rule has these keys:
 
 `bucket` keeps track of the buckets and keys it created, and by default `list`, `list-keys`, `destroy`, `revoke-key`, `set-cors` and `remove-cors` only deal with those. Pass `--all` to include everything else in the account.
 
-Every key `bucket` issues is named `bucket-cli-<bucket>-<label>`, where the label is `app` unless you choose another with `--key-label`. On Backblaze, `bucket` records that it created a bucket in the bucket's own metadata (its bucket info), as `created-by: bucket-cli`. On AWS, it gives the bucket a tag that says the same.
+Every key `bucket` issues is named `bucket-cli-<bucket>-<label>`, where the label is `app` unless you choose another with `--key-label`. On Backblaze, `bucket` records that it created a bucket in the bucket's own metadata (its bucket info), as `created-by: bucket-cli`. On AWS, it gives the bucket a tag that says the same, and on GCP, a label.
 
 Neither Spaces nor R2 has bucket tags (both reject tagging requests as not implemented), so there, to record that it created a bucket, `bucket` also makes a key named `bucket-cli-owner-<bucket>`. It is only a marker: the provider refuses every request made with it, its secret is never kept, and `destroy` removes it along with the bucket. On DigitalOcean it is a Spaces key with no permissions; on Cloudflare it is an API token whose only policy denies access to the bucket. You'll see these keys in the provider's dashboard; leave them alone, or `bucket` will stop recognizing the bucket as its own.
 
@@ -314,12 +349,55 @@ Some AWS behavior that shapes how `bucket` works, measured on a live account:
 - A bucket can be tagged as it is created, so it is never left without its tag.
 - `bucket` offers the 17 regions that every account can use, not those that an account must opt in to.
 
+### How it works on GCP
+
+As on AWS, this is for people who want a bucket and a key for it. There are no options for storage classes, multi-region buckets, public buckets, encryption keys, versioning or logging in with `gcloud`. New buckets are private and encrypted, and can't be made public without changing the bucket's settings in the console.
+
+On GCP, an S3 access key (which Google calls an HMAC key) belongs to a service account. `bucket` makes a service account for each key, and gives it access to one bucket. You'll see these accounts in the console under **IAM & Admin**, **Service Accounts**, with the key's name as their display name and `bucket-cli-` at the start of their address. Revoking a key deletes its account.
+
+The key file in the config belongs to the service account `bucket-admin`, made by the script that `bucket init` prints. Its role covers the project's storage, and creating, listing and deleting service accounts. It doesn't let the key change who has access to the project, or get into other Google services. Running the script again makes another key file, for example to replace a lost one, and brings the role up to date. Delete the old key in the console, under the account's **Keys** tab.
+
+#### Applications that don't work with GCP
+
+Google's S3 service differs from Amazon's in ways that stop some applications working. Tested in December 2026:
+
+| Application | Works? |
+|---|---|
+| Written in Go with Amazon's SDK (`aws-sdk-go-v2`) | **No**, unless the application makes allowance for Google |
+| Written in Python with boto3, and the AWS command line | Only with the two settings below; without them, uploads fail |
+| Written in JavaScript with Amazon's SDK | Yes |
+| restic, and others that use MinIO's Go library | Yes |
+| rclone | Yes, with its `provider` set to `GCS` |
+
+The Go problem shows up as a `SignatureDoesNotMatch` error on every request. Nothing that `bucket` can set avoids it, so look for a Google Cloud Storage setting in the application, or use another provider.
+
+The settings are environment variables, which `create` and `create-key` print along with the key:
+```
+AWS_REQUEST_CHECKSUM_CALCULATION=when_required
+AWS_RESPONSE_CHECKSUM_VALIDATION=when_required
+```
+
+#### GCP behavior
+
+Some GCP differences to know about:
+- Google normally keeps deleted files for a week, and bills for them. `bucket` turns that off for the buckets it creates, so a deleted file is gone for good.
+- Google's CORS rules have one list of headers, for both those a request may send and those a page may read. So a rule with both `headers` and `expose-headers` allows all of them both ways, and `info` shows it like that.
+- `list-keys --all` shows the keys of the project's other service accounts with `unknown` access, because it could come from many places. Keys that belong to people's own Google accounts aren't shown.
+- Key names are limited to 100 characters, less than the longest name `bucket` can make (107), so `create` and `create-key` refuse a bucket name and label that are too long together.
+- Google limits the number of service accounts in a project, and so the number of keys. The limit is in the console under **IAM & Admin**, **Quotas**.
+
+Some GCP behavior that shapes how `bucket` works, measured on a live project:
+- Every bucket has the same S3 endpoint, `https://storage.googleapis.com`, and applications should use the region `auto`, which is what `bucket` prints.
+- A new key works on and off for about 7 seconds before it settles down; `bucket` waits until it has worked 12 times running before printing it.
+- A key stops working within about 7 seconds of its account being deleted. Deleting only the key left it working for 3 minutes.
+- Bucket names can't start with `goog` or contain `google`.
+
 ## Development
 
 `bucket` is written in Python (3.10 or later) and licensed under AGPL-3.0-only. It follows the conventions of its sibling, [machine](https://github.com/stirlingbridge/machine).
 
 - **CLI framework:** [Click](https://click.palletsprojects.com/) 8.1.7
-- **Provider APIs:** requests for the DigitalOcean REST API (Spaces keys), the Cloudflare API (R2 buckets, CORS and API tokens) and the Backblaze B2 API (buckets and application keys), boto3 for the S3 API (buckets and objects) and AWS IAM
+- **Provider APIs:** requests for the DigitalOcean REST API (Spaces keys), the Cloudflare API (R2 buckets, CORS and API tokens) and the Backblaze B2 API (buckets and application keys), boto3 for the S3 API (buckets and objects) and AWS IAM, google-auth and requests for the Google Cloud Storage and IAM APIs
 - **Config:** ruamel.yaml
 - **Build tooling:** [uv](https://docs.astral.sh/uv/) for dependency management, hatchling as the build backend, [shiv](https://github.com/linkedin/shiv) for the single-file executable
 - **Lint and format:** ruff, with line length 132, maximum complexity 25 and E203 ignored (see `pyproject.toml`)
@@ -350,6 +428,7 @@ bucket/              # Main package
     cloudflare.py    # Cloudflare R2 provider
     backblaze.py     # Backblaze B2 provider
     aws.py           # AWS provider, and the script that makes its access key
+    gcp.py           # GCP provider, and the script that makes its key file
     s3.py            # S3 operations shared by the providers (CORS, usage, emptying and deleting, waiting for new keys)
   subcommands/       # One module per Click subcommand
 tests/               # pytest; fake_provider.py is an in-memory provider for CLI tests
@@ -359,8 +438,10 @@ sh/                  # Shell scripts (build, lint, dev setup)
 ### Conventions
 
 - Status messages go to stderr and results to stdout, so `-o json` output can be piped.
-- Each provider records which buckets the tool created, through `mark_owned`, `unmark_owned` and `owned_bucket_names`. A provider that can store metadata on a bucket should use that, as Backblaze and AWS do; DigitalOcean and Cloudflare use the marker keys described in [What counts as created by this tool](#what-counts-as-created-by-this-tool).
-- A provider whose applications need a different S3 region from the bucket's own region name overrides `signing_region` (Cloudflare returns `auto`). `region_descriptions` gives plain names for cryptic region codes, and `saved_config` returns settings `init` should write, such as Cloudflare's account ID. `validate_key_name` rejects access key names the provider won't accept, before anything is created.
+- Each provider records which buckets the tool created, through `mark_owned`, `unmark_owned` and `owned_bucket_names`. A provider that can store metadata on a bucket should use that, as Backblaze, AWS and GCP do; DigitalOcean and Cloudflare use the marker keys described in [What counts as created by this tool](#what-counts-as-created-by-this-tool).
+- A provider whose applications need a different S3 region from the bucket's own region name overrides `signing_region` (Cloudflare and GCP return `auto`). `application_environment` returns other settings applications need, and `application_warning` says which may not work at all; only GCP has either. `region_descriptions` gives plain names for cryptic region codes, and `saved_config` returns settings `init` should write, such as Cloudflare's account ID. `validate_key_name` rejects access key names the provider won't accept, before anything is created.
 - Providers release anything temporary, such as DigitalOcean's temporary key, in `close()`. The CLI registers it with Click's `call_on_close`, so it runs however the command ends.
 - On AWS, `SETUP_SCRIPT` in `aws.py` sets what `bucket` is allowed to do. A change that needs another permission means every user has to update their `bucket-admin` policy, so avoid it if you can. Never add an IAM permission that could change users outside `/bucket-cli/`, or create users or set their policies without the permissions boundary condition: either would let the key take over the AWS account.
+- On GCP, `SETUP_SCRIPT` in `gcp.py` does the same job, so the same goes for changing it. Never add a permission to set the project's IAM policy, to change roles, or to make keys or tokens for service accounts: each would let the key take over the project.
+- google-auth needs compiled code (cryptography), which ties the single-file executable to one platform and version of Python. So `gcp.py` imports it only when it is used, and the other providers work everywhere.
 - The minimum token scopes (`spaces_key` create, read and delete) follow from the API calls the code makes. The end-to-end tests pass in CI with a token limited to those plus `spaces:read` and `spaces:update`, which aren't used. A token with no scopes beyond the three `spaces_key` ones hasn't been tested.

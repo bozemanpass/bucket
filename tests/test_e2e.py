@@ -6,15 +6,16 @@ suite. They must be invoked explicitly:
     uv run pytest tests/test_e2e.py -v -m e2e
 
 Environment variables:
-    E2E_PROVIDER    - digital-ocean (the default), cloudflare, backblaze or aws
+    E2E_PROVIDER    - digital-ocean (the default), cloudflare, backblaze, aws or gcp
     E2E_DO_TOKEN    - DigitalOcean API token (BUCKET_DO_TOKEN is also accepted)
     E2E_CF_TOKEN    - Cloudflare account API token (BUCKET_CF_TOKEN is also accepted)
     E2E_B2_KEY_ID   - Backblaze application key's keyID (BUCKET_B2_KEY_ID is also accepted)
     E2E_B2_KEY      - Backblaze applicationKey (BUCKET_B2_KEY is also accepted)
     E2E_AWS_KEY_ID  - AWS access key ID (BUCKET_AWS_KEY_ID is also accepted)
     E2E_AWS_KEY     - AWS secret access key (BUCKET_AWS_KEY is also accepted)
+    E2E_GCP_CREDENTIALS_FILE - path of a GCP key file (BUCKET_GCP_CREDENTIALS_FILE is also accepted)
     E2E_REGION      - Region for the test buckets (default: nyc3 on DigitalOcean, enam on Cloudflare,
-                      us-west-2 on AWS; on Backblaze, the account's only region)
+                      us-west-2 on AWS, us-west1 on GCP; on Backblaze, the account's only region)
 
 The tests create two buckets named bucket-cli-e2e-<random>, check that the keys
 `bucket` issues work and are limited to their bucket, and destroy everything they
@@ -43,6 +44,7 @@ PROVIDERS = {
         {"access-key-id": ("E2E_AWS_KEY_ID", "BUCKET_AWS_KEY_ID"), "secret-access-key": ("E2E_AWS_KEY", "BUCKET_AWS_KEY")},
         "us-west-2",
     ),
+    "gcp": ({"credentials-file": ("E2E_GCP_CREDENTIALS_FILE", "BUCKET_GCP_CREDENTIALS_FILE")}, "us-west1"),
 }
 # `or` rather than get() defaults: a workflow input left blank arrives as "".
 E2E_PROVIDER = os.environ.get("E2E_PROVIDER") or "digital-ocean"
