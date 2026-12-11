@@ -9,6 +9,7 @@ All of an account's buckets are in one region, chosen when the account was made.
 """
 
 import re
+import time
 
 import requests
 
@@ -63,6 +64,10 @@ KEEP_LAST_VERSION_RULE = {"fileNamePrefix": "", "daysFromHidingToDeleting": 1, "
 
 MAX_KEY_NAME_LENGTH = 100
 
+# Backblaze sometimes answers that it is too busy, and expects clients to try again. How long to wait before each retry.
+BUSY_STATUSES = (429, 503)
+BUSY_RETRY_DELAYS = (1, 2, 4, 8, 16)
+
 _s3_url_pattern = re.compile(r"^https://s3\.([a-z0-9-]+)\.backblazeb2\.com/?$")
 
 
@@ -114,10 +119,16 @@ class BackblazeProvider(S3BucketOps, StorageProvider):
         operation = url.rsplit("/", 1)[-1]
         if d.opt and d.opt.debug:
             debug(f"Backblaze API: {method} {url}")
-        try:
-            response = self._session.request(method, url, timeout=60, **kwargs)
-        except requests.RequestException as e:
-            raise ProviderError(f"could not reach the Backblaze API: {e}") from e
+        for delay in (*BUSY_RETRY_DELAYS, None):
+            try:
+                response = self._session.request(method, url, timeout=60, **kwargs)
+            except requests.RequestException as e:
+                raise ProviderError(f"could not reach the Backblaze API: {e}") from e
+            if response.status_code not in BUSY_STATUSES or delay is None:
+                break
+            if d.opt and d.opt.debug:
+                debug(f"Backblaze is busy ({response.status_code}), trying again in {delay}s")
+            time.sleep(delay)
         try:
             body = response.json()
         except ValueError:
