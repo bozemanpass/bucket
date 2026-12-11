@@ -51,6 +51,9 @@ E2E_PROVIDER = os.environ.get("E2E_PROVIDER") or "digital-ocean"
 CREDENTIALS, DEFAULT_REGION = PROVIDERS[E2E_PROVIDER]
 # The variable each credential comes from, or None if it isn't set.
 CREDENTIAL_VARS = {key: next((v for v in names if os.environ.get(v)), None) for key, names in CREDENTIALS.items()}
+# The S3 error codes that mean a key isn't allowed to do something. R2 answers with either one, and not
+# always the same one for the same request.
+REFUSED_CODES = {"AccessDenied", "Unauthorized"} if E2E_PROVIDER == "cloudflare" else {"AccessDenied"}
 MISSING = [CREDENTIALS[key][0] for key, var in CREDENTIAL_VARS.items() if not var]
 
 pytestmark = [
@@ -109,13 +112,13 @@ def error_code(fn):
 
 def assert_write_refused(creds, bucket):
     """Check that a key can't write to a bucket. Backblaze can drop the connection rather than answer
-    AccessDenied when it refuses an upload, so a dropped connection counts there too."""
+    with an error when it refuses an upload, so a dropped connection counts there too."""
     from botocore.exceptions import ClientError, ConnectionClosedError
 
     try:
         s3_client(creds).put_object(Bucket=bucket, Key="refused.txt", Body=b"x")
     except ClientError as e:
-        assert e.response["Error"]["Code"] == "AccessDenied"
+        assert e.response["Error"]["Code"] in REFUSED_CODES
     except ConnectionClosedError:
         assert E2E_PROVIDER == "backblaze"
     else:
@@ -207,9 +210,9 @@ class TestBucketLifecycle:
 
     def test_readwrite_key_is_limited_to_its_bucket(self, names):
         s3 = s3_client(self.creds["readwrite"])
-        assert error_code(lambda: s3.list_objects_v2(Bucket=names["other"])) == "AccessDenied"
+        assert error_code(lambda: s3.list_objects_v2(Bucket=names["other"])) in REFUSED_CODES
         assert_write_refused(self.creds["readwrite"], names["other"])
-        assert error_code(lambda: s3.delete_bucket(Bucket=names["main"])) == "AccessDenied"
+        assert error_code(lambda: s3.delete_bucket(Bucket=names["main"])) in REFUSED_CODES
 
     def test_create_read_key(self, config_file, names):
         result = run_ok(
@@ -222,9 +225,7 @@ class TestBucketLifecycle:
     def test_read_key_can_read_but_not_write(self, names):
         s3 = s3_client(self.creds["read"])
         assert s3.get_object(Bucket=names["main"], Key="hello.txt")["Body"].read() == b"hello"
-        # R2 answers Unauthorized here, though it answers AccessDenied to a refused upload.
-        refused = error_code(lambda: s3.delete_object(Bucket=names["main"], Key="hello.txt"))
-        assert refused in ("AccessDenied", "Unauthorized")
+        assert error_code(lambda: s3.delete_object(Bucket=names["main"], Key="hello.txt")) in REFUSED_CODES
         assert_write_refused(self.creds["read"], names["main"])
         # The upload really was refused, however the provider said so.
         listed = s3.list_objects_v2(Bucket=names["main"])["Contents"]
