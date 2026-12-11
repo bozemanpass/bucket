@@ -317,6 +317,7 @@ Some B2 behavior that shapes how `bucket` works, measured on a live account:
 - An account has one region, which `bucket` reads from the S3 address Backblaze gives when it logs in.
 - Bucket names must be 6 to 63 characters long, can't start with `b2-`, and are shared by all Backblaze customers.
 - New keys work as soon as the API returns them.
+- Backblaze sometimes answers that it is too busy. `bucket` tries again for about 30 seconds before giving up.
 - Key names are limited to 100 characters, less than the longest name `bucket` can make (107), so `create` and `create-key` refuse a bucket name and label that are too long together.
 - A read-only key that tries to upload may have its connection dropped instead of getting an "access denied" error.
 

@@ -1,7 +1,10 @@
+from types import SimpleNamespace
+
 import pytest
 from botocore.exceptions import ClientError
 
 from bucket.provider import Bucket, BucketExistsError, BucketNotEmptyError, ProviderError
+from bucket.providers import backblaze
 from bucket.providers.backblaze import (
     AUTHORIZE_URL,
     KEEP_LAST_VERSION_RULE,
@@ -195,3 +198,33 @@ def test_bucket_without_cors_rules():
     provider, _ = _provider()
     provider._s3 = lambda region: FakeS3()
     assert provider.get_cors(Bucket("mine", REGION)) == []
+
+
+def _provider_answering(monkeypatch, statuses):
+    """A provider whose HTTP requests get these statuses in turn, and a list of the waits between them."""
+    provider = BackblazeProvider({"key-id": "key1", "application-key": "secret", "region": REGION})
+    waits = []
+    monkeypatch.setattr(backblaze.time, "sleep", waits.append)
+
+    def request(method, url, **kwargs):
+        status = statuses.pop(0)
+        body = {"ok": True} if status == 200 else {"code": "service_unavailable", "message": "Too busy"}
+        return SimpleNamespace(status_code=status, ok=status == 200, json=lambda: body)
+
+    provider._session = SimpleNamespace(request=request)
+    return provider, waits
+
+
+def test_tries_again_while_backblaze_is_busy(monkeypatch):
+    provider, waits = _provider_answering(monkeypatch, [503, 429, 200])
+    assert provider._request("POST", f"{API}/b2api/v4/b2_create_bucket") == {"ok": True}
+    assert waits == [1, 2]
+
+
+@pytest.mark.parametrize("status, attempts", [(503, 6), (400, 1)])
+def test_reports_errors_that_last_or_are_not_worth_retrying(monkeypatch, status, attempts):
+    statuses = [status] * 10
+    provider, _ = _provider_answering(monkeypatch, statuses)
+    with pytest.raises(BackblazeError, match="Too busy"):
+        provider._request("POST", f"{API}/b2api/v4/b2_create_bucket")
+    assert len(statuses) == 10 - attempts
