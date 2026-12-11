@@ -39,12 +39,21 @@ SPACES_REGIONS = ["nyc3", "sfo2", "sfo3", "ams3", "fra1", "lon1", "sgp1", "syd1"
 KEY_PROPAGATION_TIMEOUT = 90
 KEY_PROPAGATION_POLL_INTERVAL = 3
 
+# How long to go on trying to delete a key that DigitalOcean says it can't find, but still lists.
+KEY_DELETE_TIMEOUT = 30
+
 # Temporary keys older than this are assumed to be left over from a run that
 # was killed before it could clean up, and are deleted.
 STALE_TEMP_KEY_AGE = timedelta(hours=1)
 
 # S3 error codes meaning "these credentials aren't recognized (yet)".
 _KEY_NOT_READY_CODES = {"InvalidAccessKeyId", "SignatureDoesNotMatch", "AccessDenied", "Forbidden", "403", "401"}
+
+
+class DigitalOceanError(ProviderError):
+    def __init__(self, message, status=None):
+        super().__init__(message)
+        self.status = status
 
 
 def _parse_time(text):
@@ -92,7 +101,9 @@ class DigitalOceanProvider(S3BucketOps, StorageProvider):
                 message = response.json().get("message") or response.text
             except ValueError:
                 message = response.text
-            raise ProviderError(f"DigitalOcean API {method} {path_or_url} failed ({response.status_code}): {message}")
+            raise DigitalOceanError(
+                f"DigitalOcean API {method} {path_or_url} failed ({response.status_code}): {message}", status=response.status_code
+            )
         if response.status_code == 204 or not response.content:
             return {}
         return response.json()
@@ -119,7 +130,20 @@ class DigitalOceanProvider(S3BucketOps, StorageProvider):
         return keys
 
     def delete_key(self, access_key):
-        self._api("DELETE", f"/v2/spaces/keys/{access_key}")
+        deadline = time.monotonic() + KEY_DELETE_TIMEOUT
+        while True:
+            try:
+                self._api("DELETE", f"/v2/spaces/keys/{access_key}")
+                return
+            except DigitalOceanError as e:
+                if e.status != 404:
+                    raise
+                # DigitalOcean has answered this for a key it had just listed. Believe it only if the key is gone.
+                if all(k.access_key != access_key for k in self.list_keys()):
+                    return
+                if time.monotonic() > deadline:
+                    raise
+            time.sleep(KEY_PROPAGATION_POLL_INTERVAL)
 
     def create_key(self, name, bucket: Bucket, permission) -> AccessKey:
         return self._create_key_raw(name, [{"bucket": bucket.name, "permission": permission}])

@@ -1,3 +1,6 @@
+import pytest
+
+from bucket.providers import digitalocean
 from bucket.providers.digitalocean import DigitalOceanProvider
 
 
@@ -113,3 +116,46 @@ def test_get_cors_without_configuration_is_empty():
     provider, _ = _provider([])
     provider._s3 = lambda region: S3()
     assert provider.get_cors(Bucket("b", "nyc3")) == []
+
+
+class FakeKeyApi:
+    """Lists and deletes keys. The first deletions answer "not found", and either work or not all the same."""
+
+    def __init__(self, not_found=0, deletes_anyway=False, error_status=404):
+        self.keys, self.not_found, self.deletes_anyway, self.error_status = {"AK1", "AK2"}, not_found, deletes_anyway, error_status
+
+    def __call__(self, method, path_or_url, **kwargs):
+        if method == "GET":
+            return {"keys": [{"access_key": k} for k in sorted(self.keys)]}
+        access_key = path_or_url.rsplit("/", 1)[1]
+        failing = self.not_found > 0
+        self.not_found -= 1
+        if not failing or self.deletes_anyway:
+            self.keys.discard(access_key)
+        if failing:
+            raise digitalocean.DigitalOceanError("failed", status=self.error_status)
+        return {}
+
+
+@pytest.fixture
+def fake_clock(monkeypatch):
+    clock = [0.0]
+    monkeypatch.setattr(digitalocean.time, "sleep", lambda seconds: clock.__setitem__(0, clock[0] + seconds))
+    monkeypatch.setattr(digitalocean.time, "monotonic", lambda: clock[0])
+
+
+@pytest.mark.parametrize("not_found, deletes_anyway", [(0, False), (1, True), (2, False)])
+def test_delete_key_checks_a_not_found_answer(fake_clock, not_found, deletes_anyway):
+    provider = DigitalOceanProvider({"access-token": "t"})
+    provider._api = api = FakeKeyApi(not_found, deletes_anyway)
+    provider.delete_key("AK1")
+    assert api.keys == {"AK2"}
+
+
+@pytest.mark.parametrize("status", [404, 403])
+def test_delete_key_reports_failure_while_the_key_remains(fake_clock, status):
+    provider = DigitalOceanProvider({"access-token": "t"})
+    provider._api = api = FakeKeyApi(not_found=1000, error_status=status)
+    with pytest.raises(digitalocean.DigitalOceanError):
+        provider.delete_key("AK1")
+    assert api.keys == {"AK1", "AK2"}
